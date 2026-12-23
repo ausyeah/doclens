@@ -203,6 +203,18 @@ Dify 的 MCP 插件只支持 HTTP transport，因此在 Dify 里填：
 - `LocalPdfBackend`：PyMuPDF 离线解析，默认后端，零配置
 - `MineruApiBackend`：MinerU 云 API v4，高保真，需要 `MINERU_API_TOKEN`
 
+启用云端后端：
+
+```bash
+export MINERU_API_TOKEN=<你的 token>
+doclens index papers/ --backend mineru_api
+```
+
+**MinerU 云端注意两点**：
+
+1. **默认直连**。MinerU 的服务节点在中国大陆，本机若配了 `HTTP_PROXY` / `HTTPS_PROXY`，走代理反而可能连不上，因此客户端默认 `trust_env=False` 强制直连。需要走代理时传 `trust_env=True`。
+2. **响应结构是嵌套的**：任务状态在 `data.extract_result[0].state`，压缩包地址在 `data.extract_result[0].full_zip_url`。轮询时按这个结构取值，状态流转是 `waiting-file` → `running` → `done` / `failed`。
+
 ### 增量索引
 
 文档指纹取 `(sha256, size)`。指纹一致就直接跳过解析——重复摄入一批论文不会重复消耗时间。`doc_id` 由内容哈希派生，因此解析之前就能算出，可以先判增量再解析。
@@ -219,6 +231,8 @@ SQLite 内置的 FTS5 分词器会把一整串汉字当成一个 token，中文�
 
 PyMuPDF 自带的 `Table.extract()` 在部分 PDF 上会把 `0.812` 拆成 `0812` 和 `.`。DocLens 只用 `find_tables()` 定位表格结构（行列矩形），单元格内容改用 words 做几何命中填充，实测数值完整。
 
+MinerU 云端返回的是 HTML `<table>`（带 `rowspan` / `colspan`），则转成 Markdown 表格，合并单元格的内容会填进它覆盖的每个位置——对检索和引用来说"内容存在"比"精确还原版式"更重要。
+
 ---
 
 ## 开发
@@ -231,6 +245,15 @@ pytest
 测试覆盖：Markdown 转换、标题层级、表格与公式抽取、字符偏移精度、增量跳过、中文检索、引用定位、MCP 工具契约、REST 接口、MinerU 四步流程（用假 HTTP 客户端，不需要 Key）。
 
 CI 在 Ubuntu + Windows、Python 3.10 + 3.12 上跑。
+
+---
+
+## 已知限制
+
+- 扫描件（无文本层）本地后端解析不出内容，需要 OCR 或走 MinerU 云后端
+- 数学公式密集的 PDF 里，本地后端的标题判定仍可能把公式碎片误判为标题（不影响正文抽取与检索，只影响目录树整洁度）
+- MinerU 云后端按段落估算页数，不是精确页数
+- 块级偏移精确到字符，但没有保留页面内 bbox 坐标
 
 ---
 
