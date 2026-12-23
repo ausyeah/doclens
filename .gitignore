@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.eggs/
+
+# 虚拟环境
+.venv/
+venv/
+env/
+
+# 测试与缓存
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# 索引库（本地生成，不入库）
+*.db
+*.db-wal
+*.db-shm
+data/
+
+# 运行时密钥与配置（绝不入库）
+.env
+.env.*
+*.key
+*.pem
+secrets.json
+config.local.json
+
+# 日志
+*.log
+
+# 编辑器与系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 示例文档（版权与体积考虑，不入库）
+samples/
+*.pdf
+!tests/**/*.pdf

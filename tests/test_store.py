@@ -1,0 +1,215 @@
+# -*- coding: utf-8 -*-
+"""存储层测试：增量判定、FTS 检索、引用定位。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from doclens.models import Block, Heading, ParsedDocument
+from doclens.store import Store, build_match_query, tokenize
+
+
+def _doc(doc_id: str = "d1", text: str = "hello world") -> ParsedDocument:
+    """构造一个最小文档。"""
+    return ParsedDocument(
+        doc_id=doc_id,
+        title="测试文档",
+        markdown=text,
+        headings=[Heading(level=1, text="第一节", page=1, char_start=0)],
+        blocks=[
+            Block(text=text, page=1, char_start=0, char_end=len(text), heading_path=["第一节"]),
+            Block(
+                text="联邦学习与知识蒸馏",
+                page=2,
+                char_start=len(text),
+                char_end=len(text) + 9,
+                heading_path=["第一节"],
+                kind="text",
+            ),
+        ],
+        page_count=2,
+    )
+
+
+# ----------------------------------------------------------------------
+# 分词
+# ----------------------------------------------------------------------
+def test_tokenize_splits_english_words() -> None:
+    """英文按单词切分。"""
+    tokens = tokenize("Federated learning enables learning")
+    assert "federated" in tokens
+    assert "learning" in tokens
+
+
+def test_tokenize_splits_chinese_into_bigrams() -> None:
+    """中文按 2-gram 切分，同时保留整串。"""
+    tokens = tokenize("知识蒸馏")
+    assert "知识" in tokens
+    assert "识蒸" in tokens
+    assert "蒸馏" in tokens
+    assert "知识蒸馏" in tokens
+
+
+def test_build_match_query_quotes_terms() -> None:
+    """MATCH 表达式用引号包住每个词，避免被当成 FTS5 语法。"""
+    q = build_match_query("知识蒸馏")
+    assert '"知识"' in q
+    assert " OR " in q
+
+
+def test_build_match_query_empty() -> None:
+    """空查询返回空串。"""
+    assert build_match_query("   ") == ""
+
+
+# ----------------------------------------------------------------------
+# 存取
+# ----------------------------------------------------------------------
+def test_save_and_list(store: Store) -> None:
+    """保存后能列出来。"""
+    store.save(_doc(), source="/tmp/a.pdf")
+    docs = store.list_documents()
+    assert len(docs) == 1
+    assert docs[0]["doc_id"] == "d1"
+    assert docs[0]["block_count"] == 2
+
+
+def test_get_document_returns_markdown(store: Store) -> None:
+    """能取回全文与元数据。"""
+    store.save(_doc())
+    got = store.get_document("d1")
+    assert got is not None
+    assert got["markdown"] == "hello world"
+    assert isinstance(got["meta"], dict)
+
+
+def test_get_document_missing(store: Store) -> None:
+    """不存在的文档返回 None。"""
+    assert store.get_document("nope") is None
+
+
+def test_save_replaces_old_blocks(store: Store) -> None:
+    """重复保存同一 doc_id 不会累积旧块。"""
+    store.save(_doc())
+    store.save(_doc())
+    assert len(store.get_blocks("d1")) == 2
+    assert len(store.list_documents()) == 1
+
+
+# ----------------------------------------------------------------------
+# 增量判定
+# ----------------------------------------------------------------------
+def test_fingerprint_is_stable(tmp_path: Path) -> None:
+    """同样内容的指纹一致。"""
+    f = tmp_path / "a.bin"
+    f.write_bytes(b"hello")
+    fp1 = Store.fingerprint(f)
+    fp2 = Store.fingerprint(f)
+    assert fp1 == fp2
+    assert len(fp1["sha256"]) == 64
+
+
+def test_is_unchanged_after_save(store: Store, tmp_path: Path) -> None:
+    """保存后指纹判定为未变化。"""
+    f = tmp_path / "a.pdf"
+    f.write_bytes(b"hello")
+    fp = Store.fingerprint(f)
+    store.save(_doc(doc_id=fp["sha256"][:16]), fingerprint=fp)
+    assert store.is_unchanged(fp["sha256"][:16], fp) is True
+
+
+def test_is_unchanged_detects_change(store: Store, tmp_path: Path) -> None:
+    """内容变了之后判定为已变化。"""
+    f = tmp_path / "a.pdf"
+    f.write_bytes(b"hello")
+    fp = Store.fingerprint(f)
+    store.save(_doc(doc_id=fp["sha256"][:16]), fingerprint=fp)
+    f.write_bytes(b"different content")
+    assert store.is_unchanged(fp["sha256"][:16], Store.fingerprint(f)) is False
+
+
+# ----------------------------------------------------------------------
+# 检索
+# ----------------------------------------------------------------------
+def test_search_english(store: Store) -> None:
+    """英文全文检索能命中。"""
+    store.save(_doc())
+    hits = store.search("hello")
+    assert len(hits) == 1
+    assert hits[0]["doc_id"] == "d1"
+    assert hits[0]["page"] == 1
+
+
+def test_search_chinese(store: Store) -> None:
+    """中文全文检索能命中——靠的是入库前的 2-gram 切词。"""
+    store.save(_doc())
+    hits = store.search("知识蒸馏")
+    assert len(hits) >= 1
+    assert "联邦学习" in hits[0]["text"]
+
+
+def test_search_chinese_partial(store: Store) -> None:
+    """中文部分关键词也能召回。"""
+    store.save(_doc())
+    assert len(store.search("联邦")) >= 1
+
+
+def test_search_limit(store: Store) -> None:
+    """limit 生效。"""
+    store.save(_doc())
+    assert len(store.search("hello", limit=1)) == 1
+
+
+def test_search_filter_by_kind(store: Store) -> None:
+    """按块类型过滤生效。"""
+    store.save(_doc())
+    assert len(store.search("联邦", kind="table")) == 0
+    assert len(store.search("联邦", kind="text")) >= 1
+
+
+def test_search_filter_by_doc(store: Store) -> None:
+    """按文档过滤生效。"""
+    store.save(_doc())
+    store.save(_doc(doc_id="d2"))
+    hits = store.search("hello", doc_id="d2")
+    assert all(h["doc_id"] == "d2" for h in hits)
+
+
+def test_search_empty_query(store: Store) -> None:
+    """空查询返回空列表而不是报错。"""
+    store.save(_doc())
+    assert store.search("") == []
+    assert store.search("   ") == []
+
+
+def test_search_returns_citation_fields(store: Store) -> None:
+    """命中结果带有引用定位所需的字段。"""
+    store.save(_doc())
+    hit = store.search("hello")[0]
+    for field in ("page", "char_start", "char_end", "heading_path", "doc_id", "title"):
+        assert field in hit
+
+
+# ----------------------------------------------------------------------
+# 引用定位
+# ----------------------------------------------------------------------
+def test_locate_finds_snippet(store: Store) -> None:
+    """能定位到原文位置。"""
+    store.save(_doc())
+    hits = store.locate("d1", "联邦学习")
+    assert len(hits) == 1
+    assert hits[0]["page"] == 2
+    assert hits[0]["offset_in_block"] == 0
+    assert hits[0]["char_start"] == len("hello world")
+
+
+def test_locate_missing_snippet(store: Store) -> None:
+    """找不到时返回空列表。"""
+    store.save(_doc())
+    assert store.locate("d1", "这段话不存在") == []
+
+
+def test_locate_empty_snippet(store: Store) -> None:
+    """空片段返回空列表。"""
+    store.save(_doc())
+    assert store.locate("d1", "  ") == []
