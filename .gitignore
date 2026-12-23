@@ -45,3 +45,6 @@ Thumbs.db
 samples/
 *.pdf
 !tests/**/*.pdf
+
+# 临时提交消息文件
+.msg*.txt
