@@ -41,7 +41,11 @@
 git clone https://github.com/ausyeah/doclens.git
 cd doclens
 pip install -e .
+```
 
+本地开发目录：`C:\Users\26315\projects\doclens\`
+
+```powershell
 # 解析单个 PDF，输出 Markdown
 doclens parse paper.pdf --out paper.md
 
