@@ -14,6 +14,10 @@ MinerU 云 API v4，拿回解析好的 Markdown 与图片，再组装成与本�
 
 API Key 从环境变量 ``MINERU_API_TOKEN`` 读取，不写进代码、不写进仓库。
 
+**关于代理**：MinerU 的服务节点在中国大陆，默认不走代理。本机若设置了
+``HTTP_PROXY`` / ``HTTPS_PROXY``，走代理反而可能连不上，因此默认
+``trust_env=False`` 强制直连。需要走代理时显式传 ``trust_env=True``。
+
 **这是可选增强**：不配置 Key 时，DocLens 的默认本地后端依然完全可用。
 """
 
@@ -45,6 +49,44 @@ POLL_TIMEOUT = 900.0
 
 # 结果 zip 里 Markdown 文件的后缀。
 _MARKDOWN_SUFFIX = ".md"
+
+# MinerU 把表格输出成 HTML（带 rowspan / colspan），需要转回 Markdown 表格。
+_HTML_TABLE_RE = re.compile(r"<table.*?</table>", re.DOTALL | re.IGNORECASE)
+_HTML_ROW_RE = re.compile(r"<tr.*?</tr>", re.DOTALL | re.IGNORECASE)
+_HTML_CELL_RE = re.compile(r"<t[dh][^>]*>(.*?)</t[dh]>", re.DOTALL | re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+# Markdown 里的转义字符，MinerU 会把 LaTeX 的下划线转义成 \_。
+_MD_UNESCAPE = {"\\_": "_", "\\*": "*", "\\`": "`", "\\#": "#", "\\|": "|"}
+
+# 章节编号，例如 "1.1"，用来推断标题的真实层级。
+_SECTION_NUMBER_RE = re.compile(r"^(\d+(?:\.\d+)*)\.?\s+\S")
+
+# 公式行特征：含等号或常见数学符号，且不含中文。
+_EQUATION_CHARS = re.compile(r"[=+\-*/^_<>∑∏∫√±≤≥≠≈∞∂∇]")
+_HAS_CJK = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _looks_like_equation(text: str) -> bool:
+    """判断一段文本是否是独立公式行。
+
+    MinerU 不总是把公式包在 ``$$`` 里，有时就是裸的一行 LaTeX。
+    判据：不含中文、含数学符号、且符号密度足够高。
+
+    Args:
+        text: 待判断的文本。
+
+    Returns:
+        是否是公式行。
+    """
+    if not text or _HAS_CJK.search(text):
+        return False
+    if len(text) > 200:
+        return False
+    count = len(_EQUATION_CHARS.findall(text))
+    if count < 2:
+        return False
+    return count / len(text) >= 0.08
 
 
 def _require_token(token: str | None) -> str:
@@ -84,6 +126,7 @@ class MineruApiBackend:
         base_url: str = BASE_URL,
         language: str | None = None,
         timeout: float = 60.0,
+        trust_env: bool = False,
     ) -> None:
         """初始化后端。
 
@@ -92,11 +135,15 @@ class MineruApiBackend:
             base_url: API 基地址。
             language: 强制指定文档语言，留空则自动识别。
             timeout: 单次 HTTP 请求的超时秒数。
+            trust_env: 是否读取 ``HTTP_PROXY`` / ``HTTPS_PROXY`` 环境变量。
+                默认 ``False``：MinerU 的服务节点在中国大陆，若本机配了代理，
+                走代理反而可能连不上或被劫持，因此默认直连。
         """
         self.token = token
         self.base_url = base_url.rstrip("/") + "/"
         self.language = language
         self.timeout = timeout
+        self.trust_env = trust_env
 
     # ------------------------------------------------------------------
     # 对外接口
@@ -123,7 +170,7 @@ class MineruApiBackend:
         doc_id = hashlib.sha256(raw).hexdigest()[:16]
 
         try:
-            with httpx.Client(timeout=self.timeout) as client:
+            with httpx.Client(timeout=self.timeout, trust_env=self.trust_env) as client:
                 upload_url, batch_id = self._request_upload(client, token, path.name)
                 self._upload(client, upload_url, raw)
                 zip_bytes = self._await_result(client, token, batch_id)
@@ -131,6 +178,7 @@ class MineruApiBackend:
             raise BackendError(f"MinerU 请求失败: {exc}", stage="request") from exc
 
         markdown, images = self._unpack(zip_bytes)
+        markdown = self._normalize_markdown(markdown)
         headings, blocks = self._build_blocks(markdown)
 
         meta_title = self._first_heading(headings)
@@ -222,6 +270,10 @@ class MineruApiBackend:
     def _await_result(self, client: Any, token: str, batch_id: str) -> bytes:
         """第三、四步：轮询结果并下载 zip。
 
+        MinerU 的响应结构是嵌套的：状态在 ``data.extract_result[0].state``，
+        压缩包地址在 ``data.extract_result[0].full_zip_url``。
+        每个文件一个条目，一个批次可以包含多个文件。
+
         Args:
             client: httpx 客户端。
             token: API Token。
@@ -235,6 +287,7 @@ class MineruApiBackend:
         """
         deadline = time.time() + POLL_TIMEOUT
         zip_url = ""
+        last_state = ""
         while time.time() < deadline:
             resp = client.get(
                 f"{self.base_url}extract-results/batch/{batch_id}",
@@ -251,21 +304,33 @@ class MineruApiBackend:
                     f"查询任务结果失败: {data.get('msg') or data.get('message')}", stage="poll"
                 )
             result = data.get("data") or {}
-            state = str(result.get("state") or result.get("status") or "")
             extract = result.get("extract_result") or []
+            if not extract:
+                time.sleep(POLL_INTERVAL)
+                continue
 
-            if state in ("done", "success", "finished") and extract:
-                zip_url = extract[0].get("zip_url") or ""
+            # 状态在每个文件条目上，不在 data 上。
+            entry = extract[0]
+            state = str(entry.get("state") or "")
+            last_state = state
+
+            if state == "done":
+                zip_url = entry.get("full_zip_url") or entry.get("zip_url") or ""
                 if not zip_url:
-                    raise BackendError("任务完成但返回里没有 zip_url", stage="download")
+                    raise BackendError("任务完成但返回里没有 full_zip_url", stage="download")
                 break
             if state in ("failed", "error"):
-                raise BackendError(f"MinerU 任务失败: {state}", stage="poll")
+                raise BackendError(
+                    f"MinerU 任务失败: {entry.get('err_msg') or state}", stage="poll"
+                )
 
             time.sleep(POLL_INTERVAL)
 
         if not zip_url:
-            raise BackendError(f"等待 MinerU 解析结果超时（{POLL_TIMEOUT:.0f} 秒）", stage="poll")
+            raise BackendError(
+                f"等待 MinerU 解析结果超时（{POLL_TIMEOUT:.0f} 秒，最后状态 {last_state or '未知'}）",
+                stage="poll",
+            )
 
         # 下载地址是带签名的直链，不带认证头。
         resp = client.get(zip_url)
@@ -329,11 +394,96 @@ class MineruApiBackend:
         return best_text, images
 
     @staticmethod
+    def _html_table_to_markdown(html: str) -> str:
+        """把 MinerU 的 HTML 表格转成 Markdown 表格。
+
+        MinerU 用 ``rowspan`` / ``colspan`` 表达合并单元格。Markdown 表格
+        不支持合并，这里把合并单元格的内容填进它覆盖的每个位置，
+        保证信息不丢——对检索和引用来说，"内容存在"比"精确还原版式"更重要。
+
+        Args:
+            html: HTML 表格片段。
+
+        Returns:
+            Markdown 表格文本；解析不出来时返回空串。
+        """
+        rows: list[list[str]] = []
+        for row_html in _HTML_ROW_RE.findall(html):
+            cells: list[str] = []
+            for cell_html in _HTML_CELL_RE.findall(row_html):
+                text = _HTML_TAG_RE.sub("", cell_html)
+                text = re.sub(r"\s+", " ", text).strip()
+                cells.append(text)
+            if cells:
+                rows.append(cells)
+
+        if not rows:
+            return ""
+
+        width = max(len(r) for r in rows)
+        padded = [r + [""] * (width - len(r)) for r in rows]
+        lines = ["| " + " | ".join(padded[0]) + " |"]
+        lines.append("| " + " | ".join(["---"] * width) + " |")
+        for row in padded[1:]:
+            lines.append("| " + " | ".join(row) + " |")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _normalize_markdown(text: str) -> str:
+        """把 MinerU 的 Markdown 规整化。
+
+        - HTML 表格转成 Markdown 表格
+        - 还原被转义的 LaTeX 特殊字符
+
+        Args:
+            text: 原始 Markdown。
+
+        Returns:
+            规整后的 Markdown。
+        """
+
+        def repl(match: re.Match) -> str:
+            """把一段 HTML 表格换成 Markdown。"""
+            md = MineruApiBackend._html_table_to_markdown(match.group(0))
+            return md if md else match.group(0)
+
+        text = _HTML_TABLE_RE.sub(repl, text)
+        for escaped, plain in _MD_UNESCAPE.items():
+            text = text.replace(escaped, plain)
+        return text
+
+    @staticmethod
+    def _infer_level(text: str, fallback: int) -> int:
+        """根据章节编号推断标题层级。
+
+        MinerU 的 Markdown 里 ``## 1 Introduction`` 与 ``## 1.1 Motivation``
+        用的是同一级 ``#``，但实际层级不同。这里把两种信号合起来：
+
+        - markdown 自身的 ``#`` 数量给出基准层级
+        - 章节编号的小数段数给出相对深度
+
+        取两者的较大值，这样 ``## 1 Introduction`` 保持第 2 级，
+        而同级的 ``## 1.1 Motivation`` 会被抬到第 3 级。
+
+        Args:
+            text: 标题文本。
+            fallback: 没有编号时使用的层级（通常是 markdown 的 ``#`` 数量）。
+
+        Returns:
+            标题层级。
+        """
+        m = _SECTION_NUMBER_RE.match(text)
+        if not m:
+            return fallback
+        depth = m.group(1).count(".") + 1
+        return max(1, min(max(fallback, depth + 1), 6))
+
+    @staticmethod
     def _build_blocks(markdown: str) -> tuple[list[Heading], list[Block]]:
         """把 MinerU 返回的 Markdown 切成标题与块。
 
-        MinerU 的 Markdown 结构规整（标题是 ATX 风格，公式用 ``$$`` 包裹，
-        表格用管道语法），因此这里用正则就能可靠切分。
+        MinerU 的 Markdown 结构规整（标题是 ATX 风格，公式是独立成行的
+        LaTeX，表格是 HTML ``<table>``），因此这里用正则就能可靠切分。
 
         切分粒度是"空行分隔的段落"：公式与表格各自成为独立的块，
         这样 ``extract_equations`` / ``extract_tables`` 两个工具才能直接用。
@@ -376,8 +526,12 @@ class MineruApiBackend:
             kind = "text"
             if text.startswith("$$") and text.endswith("$$"):
                 kind = "equation"
+            elif text.lstrip().startswith("<table"):
+                kind = "table"
             elif all(table_row_re.match(line) for line in text.splitlines() if line.strip()):
                 kind = "table"
+            elif _looks_like_equation(text):
+                kind = "equation"
 
             blocks.append(
                 Block(
@@ -395,8 +549,9 @@ class MineruApiBackend:
             m = heading_re.match(stripped)
             if m:
                 flush()
-                level = len(m.group(1))
+                raw_level = len(m.group(1))
                 text = m.group(2).strip()
+                level = MineruApiBackend._infer_level(text, raw_level)
                 pos = markdown.find(stripped, offset)
                 if pos < 0:
                     pos = offset
@@ -412,7 +567,6 @@ class MineruApiBackend:
                 heading_path.append(text)
                 offset = pos + len(line)
                 continue
-
             # 空行是段落边界
             if not stripped:
                 flush()

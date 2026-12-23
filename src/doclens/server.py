@@ -333,7 +333,11 @@ def main() -> None:  # pragma: no cover - 入口
     import argparse
 
     parser = argparse.ArgumentParser(description="DocLens MCP 服务器")
-    parser.add_argument("--db", default=str(DEFAULT_DB), help="SQLite 数据库路径")
+    parser.add_argument(
+        "--db",
+        default=os.environ.get("DOCLENS_DB", str(DEFAULT_DB)),
+        help="SQLite 数据库路径",
+    )
     parser.add_argument(
         "--transport",
         choices=["stdio", "http"],

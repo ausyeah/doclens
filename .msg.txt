@@ -1,0 +1,19 @@
+fix(mineru): 修正云端响应解析，补真实联调
+
+之前 MinerU 云后端一直轮询超时，根因是响应结构读错了两处：
+
+- 任务状态在 data.extract_result[0].state，不在 data.state
+- 压缩包地址字段是 full_zip_url，不是 zip_url
+
+顺带修掉的问题：
+- 表格：MinerU 返回 HTML <table>，现转成 Markdown 表格（extract_tables 可用）
+- 公式：MinerU 常输出裸 LaTeX 行，按符号密度识别为 equation 块
+- 标题层级：MinerU 里 "## 1 Intro" 与 "## 1.1 Sub" 同级，按编号小数段数还原层级
+- LaTeX 转义：还原 MinerU 转义的 \_ \* \` 等字符
+- 代理：默认 trust_env=False 强制直连。MinerU 服务节点在国内，
+  本机若配了 HTTP_PROXY/HTTPS_PROXY，走代理反而连不上
+
+已用真实 MinerU 云 API 联调验证：申请地址→上传→轮询→下载四步全通，
+公式 2 个、表格 1 个、标题层级 L1/L2/L3 正确、字符偏移零错误。
+
+测试从 85 增至 87，新增 HTML 表格转换与编号层级推断两项。

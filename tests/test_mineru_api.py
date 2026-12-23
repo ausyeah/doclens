@@ -91,6 +91,49 @@ $$ E = mc^2 $$
 Second paragraph here.
 """
 
+# MinerU 的真实响应结构：状态在 data.extract_result[0].state，
+# 压缩包地址在 data.extract_result[0].full_zip_url。
+def _poll_done(batch_id: str = "b1") -> dict:
+    """构造一个"任务已完成"的轮询响应。"""
+    return {
+        "code": 0,
+        "msg": "ok",
+        "data": {
+            "batch_id": batch_id,
+            "extract_result": [
+                {
+                    "file_name": "sample.pdf",
+                    "state": "done",
+                    "err_msg": "",
+                    "full_zip_url": "https://dl/r.zip",
+                }
+            ],
+        },
+    }
+
+
+def _poll_failed() -> dict:
+    """构造一个"任务失败"的轮询响应。"""
+    return {
+        "code": 0,
+        "msg": "ok",
+        "data": {
+            "batch_id": "b1",
+            "extract_result": [
+                {"file_name": "sample.pdf", "state": "failed", "err_msg": "解析失败"}
+            ],
+        },
+    }
+
+
+def _upload_ok() -> dict:
+    """构造一个"申请上传地址成功"的响应。"""
+    return {
+        "code": 0,
+        "msg": "ok",
+        "data": {"batch_id": "b1", "file_urls": ["https://up/x"]},
+    }
+
 
 def _patch_client(monkeypatch: pytest.MonkeyPatch, responses: list[FakeResponse]) -> None:
     """把 httpx.Client 换成假的客户端。"""
@@ -116,18 +159,9 @@ def test_full_flow(monkeypatch: pytest.MonkeyPatch, sample_pdf: Path) -> None:
     backend = MineruApiBackend()
 
     responses = [
-        FakeResponse(200, {"code": 0, "data": {"batch_id": "b1", "file_urls": ["https://up/x"]}}),
+        FakeResponse(200, _upload_ok()),
         FakeResponse(200),
-        FakeResponse(
-            200,
-            {
-                "code": 0,
-                "data": {
-                    "state": "done",
-                    "extract_result": [{"zip_url": "https://dl/r.zip"}],
-                },
-            },
-        ),
+        FakeResponse(200, _poll_done()),
         FakeResponse(200, content=_zip_with_markdown(SAMPLE_MD)),
     ]
     _patch_client(monkeypatch, responses)
@@ -146,16 +180,12 @@ def test_call_sequence(monkeypatch: pytest.MonkeyPatch, sample_pdf: Path) -> Non
     backend = MineruApiBackend()
 
     responses = [
-        FakeResponse(200, {"code": 0, "data": {"batch_id": "b1", "file_urls": ["https://up/x"]}}),
+        FakeResponse(200, _upload_ok()),
         FakeResponse(200),
-        FakeResponse(
-            200,
-            {"code": 0, "data": {"state": "done", "extract_result": [{"zip_url": "https://dl/r.zip"}]}},
-        ),
+        FakeResponse(200, _poll_done()),
         FakeResponse(200, content=_zip_with_markdown(SAMPLE_MD)),
     ]
     client = FakeClient(responses)
-    _patch_client(monkeypatch, responses)
     import doclens.backends.mineru_api as mod
 
     monkeypatch.setattr(mod.httpx, "Client", lambda **kwargs: client)
@@ -167,6 +197,8 @@ def test_call_sequence(monkeypatch: pytest.MonkeyPatch, sample_pdf: Path) -> Non
     assert methods == ["POST", "PUT", "GET", "GET"]
     assert urls[0].endswith("file-urls/batch")
     assert urls[2].endswith("extract-results/batch/b1")
+    # 下载走的是 full_zip_url
+    assert urls[3] == "https://dl/r.zip"
 
 
 def test_headings_are_parsed(monkeypatch: pytest.MonkeyPatch, sample_pdf: Path) -> None:
@@ -175,12 +207,9 @@ def test_headings_are_parsed(monkeypatch: pytest.MonkeyPatch, sample_pdf: Path) 
     backend = MineruApiBackend()
 
     responses = [
-        FakeResponse(200, {"code": 0, "data": {"batch_id": "b1", "file_urls": ["https://up/x"]}}),
+        FakeResponse(200, _upload_ok()),
         FakeResponse(200),
-        FakeResponse(
-            200,
-            {"code": 0, "data": {"state": "done", "extract_result": [{"zip_url": "https://dl/r.zip"}]}},
-        ),
+        FakeResponse(200, _poll_done()),
         FakeResponse(200, content=_zip_with_markdown(SAMPLE_MD)),
     ]
     _patch_client(monkeypatch, responses)
@@ -191,6 +220,54 @@ def test_headings_are_parsed(monkeypatch: pytest.MonkeyPatch, sample_pdf: Path) 
     assert levels["Title of Paper"] == 1
     assert levels["1 Introduction"] == 2
     assert levels["2 Method"] == 2
+
+
+def test_html_table_becomes_markdown(monkeypatch: pytest.MonkeyPatch, sample_pdf: Path) -> None:
+    """MinerU 的 HTML 表格被转成 Markdown 表格。"""
+    monkeypatch.setenv("MINERU_API_TOKEN", "test-token")
+    backend = MineruApiBackend()
+
+    html_md = (
+        "# T\n\n"
+        '<table><tr><td rowspan=1 colspan=1>Method</td><td rowspan=1 colspan=1>Acc</td></tr>'
+        "<tr><td>Ours</td><td>0.91</td></tr></table>\n"
+    )
+    responses = [
+        FakeResponse(200, _upload_ok()),
+        FakeResponse(200),
+        FakeResponse(200, _poll_done()),
+        FakeResponse(200, content=_zip_with_markdown(html_md)),
+    ]
+    _patch_client(monkeypatch, responses)
+
+    doc = backend.parse(str(sample_pdf))
+
+    tables = [b for b in doc.blocks if b.kind == "table"]
+    assert len(tables) == 1
+    assert "| Method | Acc |" in tables[0].text
+    assert "0.91" in tables[0].text
+    assert "<table" not in doc.markdown
+
+
+def test_section_number_infers_level(monkeypatch: pytest.MonkeyPatch, sample_pdf: Path) -> None:
+    """编号小节（1.1）即使和父节同为 ## 也能还原出层级差。"""
+    monkeypatch.setenv("MINERU_API_TOKEN", "test-token")
+    backend = MineruApiBackend()
+
+    md = "# T\n\n## 1 Intro\n\ntext\n\n## 1.1 Sub\n\nmore\n"
+    responses = [
+        FakeResponse(200, _upload_ok()),
+        FakeResponse(200),
+        FakeResponse(200, _poll_done()),
+        FakeResponse(200, content=_zip_with_markdown(md)),
+    ]
+    _patch_client(monkeypatch, responses)
+
+    doc = backend.parse(str(sample_pdf))
+
+    levels = {h.text: h.level for h in doc.headings}
+    assert levels["1 Intro"] == 2
+    assert levels["1.1 Sub"] == 3
 
 
 def test_upload_url_error(monkeypatch: pytest.MonkeyPatch, sample_pdf: Path) -> None:
@@ -213,9 +290,9 @@ def test_task_failure_raises(monkeypatch: pytest.MonkeyPatch, sample_pdf: Path) 
     backend = MineruApiBackend()
 
     responses = [
-        FakeResponse(200, {"code": 0, "data": {"batch_id": "b1", "file_urls": ["https://up/x"]}}),
+        FakeResponse(200, _upload_ok()),
         FakeResponse(200),
-        FakeResponse(200, {"code": 0, "data": {"state": "failed"}}),
+        FakeResponse(200, _poll_failed()),
     ]
     _patch_client(monkeypatch, responses)
 
