@@ -191,6 +191,18 @@ curl http://127.0.0.1:8182/jobs/<job_id>
 
 ---
 
+## Web 控制台
+
+启动 HTTP 服务后，直接打开 <http://127.0.0.1:8182/>：
+
+```powershell
+doclens serve --transport http --host 127.0.0.1 --port 8182
+```
+
+Web 控制台提供 Codex 风格的对话工作台：左侧管理对话与文档，中间检索 PDF 证据，右侧检查引用。支持本地上传 PDF、后台索引状态、工具调用卡片、`citation_id` 复制、重新校验和原文上下文查看。前端不依赖 CDN 或外部构建工具，MCP 端点仍为 `/mcp`。
+
+---
+
 ## 客户端接入
 
 MCP 是 DocLens 推荐的接入方式。客户端会启动 `doclens serve --transport stdio` 子进程，并通过工具调用完成索引、检索、精读和引用复核。

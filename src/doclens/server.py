@@ -444,6 +444,7 @@ def build_http_app(
 
     from .jobs import JobManager
     from .rest import build_rest_routes
+    from .web import build_web_routes
 
     resolved = Path(db_path).expanduser() if db_path else DEFAULT_DB
     store = Store(resolved)
@@ -454,7 +455,7 @@ def build_http_app(
     mcp_store = getattr(mcp, "doclens_store", None)
     mcp_app = mcp.http_app(path="/mcp", transport="http")
 
-    routes = build_rest_routes(
+    routes = build_web_routes() + build_rest_routes(
         store,
         pipeline,
         allowed_roots=allowed_roots,
