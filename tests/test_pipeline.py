@@ -47,6 +47,25 @@ def test_ingest_is_incremental(store: Store, sample_pdf: Path) -> None:
     assert second["elapsed"] == 0.0
 
 
+def test_backend_change_forces_reindex(store: Store, sample_pdf: Path) -> None:
+    """内容没变但解析后端变化时，不能误判为可跳过。"""
+    from doclens.backends.local_pdf import LocalPdfBackend
+
+    class OtherBackend:
+        name = "other"
+
+        def parse(self, source: str, *, title: str | None = None):
+            document = LocalPdfBackend().parse(source, title=title)
+            document.backend = self.name
+            return document
+
+    IngestPipeline(store, LocalPdfBackend()).ingest_file(sample_pdf)
+    result = IngestPipeline(store, OtherBackend()).ingest_file(sample_pdf)
+
+    assert result["status"] == "indexed"
+    assert result["backend"] == "other"
+
+
 def test_force_reindex(store: Store, sample_pdf: Path) -> None:
     """force=True 时强制重新解析。"""
     pipeline = IngestPipeline(store)
@@ -67,7 +86,13 @@ def test_ingest_changed_file_reindexes(store: Store, sample_pdf: Path) -> None:
     result = pipeline.ingest_file(sample_pdf)
 
     assert result["status"] == "indexed"
-    assert len(store.list_documents()) == 2
+    active = store.list_documents()
+    all_docs = store.list_documents(include_inactive=True)
+    assert len(active) == 1
+    assert len(all_docs) == 2
+    old = next(doc for doc in all_docs if doc["doc_id"] != result["doc_id"])
+    assert old["status"] == "superseded"
+    assert old["superseded_by"] == result["doc_id"]
 
 
 def test_ingest_missing_file(store: Store, tmp_path: Path) -> None:

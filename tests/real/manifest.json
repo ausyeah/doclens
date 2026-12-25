@@ -1,0 +1,328 @@
+{
+  "name": "DocLens real PDF evaluation fixtures",
+  "description": "公开论文与系统论文，用于离线评测 PDF 解析、引用偏移、页码、表格和公式。",
+  "documents": [
+    {
+      "id": "attention-is-all-you-need",
+      "title": "Attention Is All You Need",
+      "url": "https://arxiv.org/pdf/1706.03762",
+      "file": "attention-is-all-you-need.pdf",
+      "tags": [
+        "transformer",
+        "nlp",
+        "attention",
+        "two-column",
+        "tables",
+        "equations"
+      ],
+      "expected": {
+        "page_count": 15,
+        "snippets": [
+          {
+            "text": "Attention Is All You Need",
+            "page": 1
+          },
+          {
+            "text": "The dominant sequence transduction models",
+            "page": 1
+          }
+        ],
+        "order": [
+          "The dominant sequence transduction models",
+          "Recurrent neural networks",
+          "The goal of reducing sequential computation",
+          "Most competitive neural sequence transduction models"
+        ],
+        "tables": [
+          {
+            "contains": "Self-Attention"
+          }
+        ],
+        "equations": [
+          {
+            "contains": "FFN(x)"
+          }
+        ]
+      },
+      "sha256": "bdfaa68d8984f0dc02beaca527b76f207d99b666d31d1da728ee0728182df697"
+    },
+    {
+      "id": "bert",
+      "title": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+      "url": "https://arxiv.org/pdf/1810.04805",
+      "file": "bert.pdf",
+      "tags": [
+        "transformer",
+        "nlp",
+        "pretraining",
+        "two-column",
+        "tables",
+        "equations"
+      ],
+      "expected": {
+        "page_count": 16,
+        "snippets": [
+          {
+            "text": "BERT",
+            "page": 1
+          },
+          {
+            "text": "Pre-training of Deep Bidirectional",
+            "page": 1
+          }
+        ],
+        "order": [
+          "We introduce a new language",
+          "There are two existing strategies",
+          "2 Related Work",
+          "Pre-OpenAI SOTA"
+        ],
+        "tables": [
+          {
+            "contains": "Pre-OpenAI SOTA"
+          }
+        ]
+      },
+      "sha256": "5692a5514787a8c6727b4ff3b726a3385798bc68e12138d1d4af83947e2acf6e"
+    },
+    {
+      "id": "resnet",
+      "title": "Deep Residual Learning for Image Recognition",
+      "url": "https://arxiv.org/pdf/1512.03385",
+      "file": "resnet.pdf",
+      "tags": [
+        "cnn",
+        "vision",
+        "residual-learning",
+        "two-column",
+        "tables",
+        "equations"
+      ],
+      "expected": {
+        "page_count": 12,
+        "snippets": [
+          {
+            "text": "Deep Residual Learning for Image Recognition",
+            "page": 1
+          },
+          {
+            "text": "Deeper neural networks",
+            "page": 1
+          }
+        ],
+        "tables": [
+          {
+            "contains": "152-layer"
+          }
+        ],
+        "equations": [
+          {
+            "contains": "F(x"
+          }
+        ]
+      },
+      "sha256": "1e0651b6810ecba34a3dbc5b5b0209226f889004607c1f203540a48d64e5a93a"
+    },
+    {
+      "id": "gan",
+      "title": "Generative Adversarial Networks",
+      "url": "https://arxiv.org/pdf/1406.2661",
+      "file": "gan.pdf",
+      "tags": [
+        "gan",
+        "generative-model",
+        "vision",
+        "single-column",
+        "tables",
+        "equations"
+      ],
+      "expected": {
+        "page_count": 9,
+        "snippets": [
+          {
+            "text": "Generative Adversarial Nets",
+            "page": 1
+          },
+          {
+            "text": "We propose a new framework for estimating generative models",
+            "page": 1
+          }
+        ],
+        "tables": [
+          {
+            "contains": "MNIST"
+          }
+        ],
+        "equations": [
+          {
+            "contains": "C(G)"
+          }
+        ]
+      },
+      "sha256": "ff5819e3a7b713c3bd3107b7de3d51fe0a347aa5d8444f0efdcf2345ef0a8b63"
+    },
+    {
+      "id": "mapreduce",
+      "title": "MapReduce: Simplified Data Processing on Large Clusters",
+      "url": "https://pdos.csail.mit.edu/6.824/papers/mapreduce.pdf",
+      "file": "mapreduce.pdf",
+      "tags": [
+        "distributed-systems",
+        "mapreduce",
+        "batch-processing",
+        "single-column",
+        "tables",
+        "code"
+      ],
+      "expected": {
+        "page_count": 13,
+        "snippets": [
+          {
+            "text": "Jeffrey Dean and Sanjay Ghemawat",
+            "page": 1
+          },
+          {
+            "text": "MapReduce is a programming model",
+            "page": 1
+          }
+        ],
+        "tables": [
+          {
+            "contains": "Average worker"
+          }
+        ]
+      },
+      "sha256": "9cfef3ef1b8fe1a1b66c7221f56c2eeca0b15d6608ea68b0c85a38bfbffd8ce5"
+    },
+    {
+      "id": "google-file-system",
+      "title": "The Google File System",
+      "url": "https://pdos.csail.mit.edu/6.824/papers/gfs.pdf",
+      "file": "google-file-system.pdf",
+      "tags": [
+        "distributed-systems",
+        "file-system",
+        "storage",
+        "single-column",
+        "tables"
+      ],
+      "expected": {
+        "page_count": 15,
+        "snippets": [
+          {
+            "text": "The Google File System",
+            "page": 1
+          },
+          {
+            "text": "We have designed and implemented",
+            "page": 1
+          }
+        ],
+        "tables": [
+          {
+            "contains": "Write Record Append"
+          }
+        ]
+      },
+      "sha256": "1728013d8b50cf875a41d480acb16b112fda9513500c391caa2c8951acdf3329"
+    },
+    {
+      "id": "bigtable",
+      "title": "Bigtable: A Distributed Storage System for Structured Data",
+      "url": "https://people.csail.mit.edu/tdanford/6830papers/chang-bigtable.pdf",
+      "file": "bigtable.pdf",
+      "tags": [
+        "distributed-systems",
+        "database",
+        "storage",
+        "single-column",
+        "tables",
+        "code"
+      ],
+      "expected": {
+        "page_count": 14,
+        "snippets": [
+          {
+            "text": "Bigtable: A Distributed Storage System for Structured Data",
+            "page": 1
+          },
+          {
+            "text": "Bigtable is a distributed storage system",
+            "page": 1
+          }
+        ],
+        "tables": [
+          {
+            "contains": "random reads"
+          }
+        ]
+      },
+      "sha256": "9126cf3b930fd7be2de6248f82565c9b970482eb063bdc30be8c1b29c86b2167"
+    },
+    {
+      "id": "momentum-contrast",
+      "title": "Momentum Contrast for Unsupervised Visual Representation Learning",
+      "url": "https://arxiv.org/pdf/1911.05722",
+      "file": "momentum-contrast.pdf",
+      "tags": [
+        "contrastive-learning",
+        "vision",
+        "self-supervised",
+        "two-column",
+        "tables",
+        "equations"
+      ],
+      "expected": {
+        "page_count": 12,
+        "snippets": [
+          {
+            "text": "Momentum Contrast for Unsupervised Visual Representation Learning",
+            "page": 1
+          },
+          {
+            "text": "We present Momentum Contrast",
+            "page": 1
+          }
+        ],
+        "order": [
+          "We present Momentum Contrast",
+          "Unsupervised representation learning",
+          "Figure 1. Momentum Contrast"
+        ],
+        "tables": [
+          {
+            "contains": "momentum m"
+          }
+        ],
+        "equations": [
+          {
+            "contains": "exp(q"
+          }
+        ]
+      },
+      "sha256": "ad31ea26ed2d9ba3e2f767a2dcb0961a5b70ff505b1c3fb18d07201140e4e1fe"
+    },
+    {
+      "id": "scanned-mapreduce",
+      "title": "MapReduce (rasterized scan fixture)",
+      "file": "scanned-mapreduce.pdf",
+      "tags": [
+        "scanned",
+        "no-text-layer",
+        "single-column",
+        "negative-fixture"
+      ],
+      "derived_from": "mapreduce.pdf",
+      "pages": [
+        0,
+        1
+      ],
+      "expected": {
+        "page_count": 2,
+        "nonempty": false,
+        "snippets": []
+      },
+      "sha256": "df4a9537a64d3ee6500a0c2d7d1dbecd561c6509516d39be1deae31806cb91e0"
+    }
+  ]
+}

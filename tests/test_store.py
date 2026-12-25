@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 from doclens.models import Block, Heading, ParsedDocument
@@ -213,3 +214,60 @@ def test_locate_empty_snippet(store: Store) -> None:
     """空片段返回空列表。"""
     store.save(_doc())
     assert store.locate("d1", "  ") == []
+
+
+def test_delete_document_removes_blocks_and_fts(store: Store) -> None:
+    """删除文档会同时清理块、标题和检索索引。"""
+    store.save(_doc())
+    assert store.delete_document("d1") is True
+    assert store.get_document("d1") is None
+    assert store.get_blocks("d1") == []
+    assert store.search("hello") == []
+    assert store.delete_document("d1") is False
+
+
+def test_superseded_document_is_not_searchable(store: Store) -> None:
+    """被新版本替换的旧文档不再参与检索。"""
+    store.save(_doc(doc_id="old"), source="/papers/a.pdf")
+    store.save(_doc(doc_id="new"), source="/papers/a.pdf")
+
+    assert len(store.list_documents()) == 1
+    assert store.list_documents()[0]["doc_id"] == "new"
+    assert store.search("hello", doc_id="old") == []
+    assert store.locate("old", "hello") == []
+    assert len(store.list_documents(include_inactive=True)) == 2
+
+
+def test_migrates_legacy_documents_table(tmp_path: Path) -> None:
+    """旧版数据库打开时会自动补上生命周期字段。"""
+    path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        """
+        CREATE TABLE documents (
+            doc_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            source TEXT,
+            backend TEXT NOT NULL DEFAULT 'local',
+            page_count INTEGER NOT NULL DEFAULT 0,
+            sha256 TEXT,
+            size INTEGER NOT NULL DEFAULT 0,
+            mtime REAL NOT NULL DEFAULT 0,
+            markdown TEXT NOT NULL DEFAULT '',
+            meta_json TEXT NOT NULL DEFAULT '{}',
+            indexed_at REAL NOT NULL DEFAULT 0
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    with Store(path) as migrated:
+        columns = {
+            row[1]
+            for row in migrated._conn.execute("PRAGMA table_info(documents)").fetchall()
+        }
+        assert "status" in columns
+        assert "superseded_by" in columns
+        migrated.save(_doc())
+        assert migrated.list_documents()[0]["status"] == "active"

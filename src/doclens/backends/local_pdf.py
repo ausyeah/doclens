@@ -46,6 +46,21 @@ _SENTENCE_END = "。！？.!?；;，,、"
 
 # 公式常见特征：包含 LaTeX 控制符或行内数学环境。
 _LATEX_MARKER = re.compile(r"(\\[a-zA-Z]{2,})|(\$[^$]{3,}\$)|(\\[a-zA-Z]+\{)")
+_LATEX_NON_MATH_RE = re.compile(
+    r"\\(?:cite|ref|eqref|label|bibliography|bibliographystyle)\b",
+    re.IGNORECASE,
+)
+
+# 公式行的强特征符号。只含连字符、斜杠的 URL、版权行和代码不应被当成公式。
+_STRONG_MATH_CHARS = re.compile(r"[=+∑∏∫√±≤≥≠≈∞∂∇−]")
+_NON_EQUATION_RE = re.compile(
+    r"(https?://|www\.|<[^>]+>|^\s*//|copyright\b|license\b|;\s*$|\+=|-=|\*=|/=)",
+    re.IGNORECASE,
+)
+_CODE_PATTERN = re.compile(
+    r"^\s*(for|while|if|else|return|int|float|double|char|void|def|class|import|from)\b",
+    re.IGNORECASE,
+)
 
 # 公式行的特征符号集合，用于计算符号密度。
 _MATH_CHARS = re.compile(r"[=+\-*/^_<>∑∏∫√±≤≥≠≈∞∂∇]")
@@ -212,6 +227,7 @@ class LocalPdfBackend:
                         "bold": bold,
                         "bbox": [round(float(v), 2) for v in bbox],
                         "y0": float(bbox[1]),
+                        "page_width": float(page.rect.width),
                     }
                 )
 
@@ -300,6 +316,116 @@ class LocalPdfBackend:
                 return heading.text
         return path.stem
 
+    @staticmethod
+    def _ordered_page_items(
+        page: list[dict[str, Any]],
+        tables: list[dict[str, Any]],
+    ) -> list[tuple[int, Any]]:
+        """按真实阅读顺序合并一页的文本行与表格。
+
+        单栏页面保持纵向顺序；双栏页面先读左栏再读右栏。跨栏标题、
+        通栏表格等宽元素作为分隔符，避免把整页简单按 y 坐标交错。
+
+        Args:
+            page: 一页的文本行。
+            tables: 一页的表格。
+
+        Returns:
+            ``(类型标记, 内容)`` 列表，类型 0 表示文本行，1 表示表格。
+        """
+        line_items: list[tuple[int, Any]] = []
+        table_bboxes = [t["bbox"] for t in tables]
+        for item in page:
+            if LocalPdfBackend._inside_table(item["bbox"], table_bboxes):
+                continue
+            line_items.append((0, item))
+        table_items = [(1, tbl) for tbl in tables]
+        all_items = line_items + table_items
+        if not all_items:
+            return []
+
+        width = max(
+            [float(item.get("page_width", 0.0)) for _, item in line_items]
+            + [float(item["bbox"][2]) for _, item in all_items]
+            + [1.0]
+        )
+
+        # 在页面中部寻找一条纵向空白：左侧和右侧都有足够多文本行，
+        # 且穿过这条线的文本行很少。通栏标题不参与投票。
+        best_split: float | None = None
+        best_score = -1.0
+        sizes = sorted(
+            float(item["size"]) for _, item in line_items if float(item.get("size", 0)) > 0
+        )
+        median_size = sizes[len(sizes) // 2] if sizes else 0.0
+        start = int(width * 0.25)
+        stop = int(width * 0.75)
+        for split in range(start, stop + 1, 2):
+            left = 0
+            right = 0
+            crossing = 0
+            for _, item in line_items:
+                x0, _, x1, _ = item["bbox"]
+                if x1 - x0 > width * 0.65:
+                    continue
+                if median_size and float(item.get("size", 0)) > median_size * 1.3:
+                    continue
+                if x1 <= split + 2:
+                    left += 1
+                elif x0 >= split - 2:
+                    right += 1
+                else:
+                    crossing += 1
+            if left < 3 or right < 3:
+                continue
+            score = min(left, right) - crossing
+            if score > best_score:
+                best_score = score
+                best_split = float(split)
+
+        if best_split is None or best_score < 2:
+            return sorted(all_items, key=lambda pair: (pair[1]["bbox"][1], pair[0]))
+
+        def is_full_width(item: dict[str, Any]) -> bool:
+            """判断文本行或表格是否通栏。"""
+            x0, _, x1, _ = item["bbox"]
+            return (
+                (x0 < best_split - 4 and x1 > best_split + 4)
+                or (x1 - x0) > width * 0.65
+            )
+
+        # 通栏元素把页面切成若干纵向区段；每个区段内部再按栏排序。
+        sections: list[list[tuple[int, Any]]] = []
+        current: list[tuple[int, Any]] = []
+        for kind, item in sorted(all_items, key=lambda pair: (pair[1]["bbox"][1], pair[0])):
+            if is_full_width(item):
+                if current:
+                    sections.append(current)
+                current = [(kind, item)]
+            else:
+                current.append((kind, item))
+        if current:
+            sections.append(current)
+
+        ordered: list[tuple[int, Any]] = []
+        for section in sections:
+            full: list[tuple[int, Any]] = []
+            left: list[tuple[int, Any]] = []
+            right: list[tuple[int, Any]] = []
+            for kind, item in section:
+                if is_full_width(item):
+                    full.append((kind, item))
+                    continue
+                center_x = (item["bbox"][0] + item["bbox"][2]) / 2
+                if center_x < best_split:
+                    left.append((kind, item))
+                else:
+                    right.append((kind, item))
+            ordered.extend(sorted(full, key=lambda pair: pair[1]["bbox"][1]))
+            ordered.extend(sorted(left, key=lambda pair: pair[1]["bbox"][1]))
+            ordered.extend(sorted(right, key=lambda pair: pair[1]["bbox"][1]))
+        return ordered
+
     def _assemble(
         self,
         pages: list[list[dict[str, Any]]],
@@ -370,7 +496,6 @@ class LocalPdfBackend:
 
         for page_index, page in enumerate(pages, start=1):
             page_tables = tables.get(page_index, [])
-            table_bboxes = [t["bbox"] for t in page_tables]
 
             current_para: list[str] = []
 
@@ -393,17 +518,10 @@ class LocalPdfBackend:
                 flush_paragraph()
                 emit_block(md_table, "\n", "\n\n", "table", page_index)
 
-            # 把文本行与表格按纵向位置归并，保证输出顺序与原文一致。
-            items: list[tuple[float, int, Any]] = []
-            for item in page:
-                if self._inside_table(item["bbox"], table_bboxes):
-                    continue
-                items.append((item["y0"], 0, item))
-            for tbl in page_tables:
-                items.append((tbl["bbox"][1], 1, tbl))
-            items.sort(key=lambda triple: (triple[0], triple[1]))
+            # 文本行与表格按真实阅读顺序归并：单栏按纵向，双栏先左栏后右栏。
+            items = self._ordered_page_items(page, page_tables)
 
-            for _, kind_flag, payload in items:
+            for kind_flag, payload in items:
                 if kind_flag == 1:
                     emit_table(payload)
                     continue
@@ -588,8 +706,16 @@ class LocalPdfBackend:
             return False
         if len(text) > 300 or len(text) < 3:
             return False
-        if _PROSE_PATTERN.search(text):
+        if _PROSE_PATTERN.search(text) or _NON_EQUATION_RE.search(text):
             return False
+        if _CODE_PATTERN.search(text):
+            return False
+        if text.endswith("-"):
+            return False
+        if _LATEX_NON_MATH_RE.search(text):
+            return False
+        if _LATEX_MARKER.search(text):
+            return True
 
         math_count = len(_MATH_CHARS.findall(text))
         if math_count == 0:
@@ -597,10 +723,9 @@ class LocalPdfBackend:
         density = math_count / len(text)
         if density < _EQUATION_DENSITY:
             return False
-        # 有 LaTeX 标记的直接判定为公式。
-        if _LATEX_MARKER.search(text):
-            return True
-        # 否则要求至少两个数学符号，排除单个等号的普通句子。
+        # 至少有一个强数学符号，避免把 URL、破折号、斜杠等误判为公式。
+        if not _STRONG_MATH_CHARS.search(text):
+            return False
         return math_count >= 2
 
     @staticmethod

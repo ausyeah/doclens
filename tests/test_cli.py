@@ -95,6 +95,34 @@ def test_locate_not_found(tmp_path: Path, sample_pdf: Path, capsys) -> None:
     assert main(["--db", db, "locate", doc_id, "这段话根本不存在"]) == 1
 
 
+def test_verify_command(tmp_path: Path, sample_pdf: Path, capsys) -> None:
+    """verify 子命令输出引用自检结果。"""
+    db = str(tmp_path / "i.db")
+    main(["--db", db, "index", str(sample_pdf)])
+    capsys.readouterr()
+    main(["--db", db, "docs", "--json"])
+    doc_id = json.loads(capsys.readouterr().out)[0]["doc_id"]
+    quote = "Class imbalance is a well known problem in fault diagnosis datasets."
+
+    assert main(["--db", db, "verify", doc_id, quote, "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "verified"
+
+    assert main(["--db", db, "verify", doc_id, quote, "--page", "2"]) == 1
+
+
+def test_evidence_command(tmp_path: Path, sample_pdf: Path, capsys) -> None:
+    """evidence 子命令输出证据包。"""
+    db = str(tmp_path / "i.db")
+    main(["--db", db, "index", str(sample_pdf)])
+    capsys.readouterr()
+
+    assert main(["--db", db, "evidence", "class imbalance", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["count"] >= 1
+    assert result["evidence"][0]["verification"]["status"] == "verified"
+
+
 def test_search_no_hit(tmp_path: Path, sample_pdf: Path, capsys) -> None:
     """搜不到时给出提示，退出码仍为 0。"""
     db = str(tmp_path / "i.db")
@@ -111,3 +139,62 @@ def test_help_exits_cleanly(capsys) -> None:
         main(["--help"])
     assert exc.value.code == 0
     assert "doclens" in capsys.readouterr().out
+
+
+def test_version_exits_cleanly(capsys) -> None:
+    """--version 输出版本号。"""
+    with pytest.raises(SystemExit) as exc:
+        main(["--version"])
+    assert exc.value.code == 0
+    assert "0.2.0" in capsys.readouterr().out
+
+
+def test_eval_command(tmp_path: Path, sample_pdf: Path, capsys) -> None:
+    """eval 子命令输出真实 PDF 评测报告。"""
+    import shutil
+
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    shutil.copyfile(sample_pdf, cache_dir / "sample.pdf")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "documents": [
+                    {
+                        "id": "sample",
+                        "title": "Sample",
+                        "file": "sample.pdf",
+                        "expected": {
+                            "page_count": 2,
+                            "snippets": [
+                                {"text": "Knowledge Distillation", "page": 1}
+                            ],
+                        },
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    assert main(["eval", str(manifest), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["summary"]["evaluated_count"] == 1
+    assert report["documents"][0]["citation_exactness"] == 1.0
+
+
+def test_rm_command(tmp_path: Path, sample_pdf: Path, capsys) -> None:
+    """rm 子命令删除文档后列表为空。"""
+    db = str(tmp_path / "i.db")
+    assert main(["--db", db, "index", str(sample_pdf)]) == 0
+    capsys.readouterr()
+
+    assert main(["--db", db, "docs", "--json"]) == 0
+    doc_id = json.loads(capsys.readouterr().out)[0]["doc_id"]
+
+    assert main(["--db", db, "rm", doc_id]) == 0
+    assert "已删除" in capsys.readouterr().out
+    assert main(["--db", db, "docs", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == []

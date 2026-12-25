@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import io
+import json
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,7 @@ from typing import Any
 import pytest
 
 from doclens.backends.base import BackendError
-from doclens.backends.mineru_api import MineruApiBackend
+from doclens.backends.mineru_api import MineruApiBackend, _looks_like_equation
 
 
 class FakeResponse:
@@ -71,6 +72,16 @@ def _zip_with_markdown(text: str) -> bytes:
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("full.md", text)
         z.writestr("images/fig1.png", b"\x89PNG fake")
+    return buf.getvalue()
+
+
+def _zip_with_payloads(text: str, payloads: dict[str, object]) -> bytes:
+    """做一个同时包含 Markdown 和 JSON 结构结果的 zip。"""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("full.md", text)
+        for name, payload in payloads.items():
+            z.writestr(name, json.dumps(payload, ensure_ascii=False))
     return buf.getvalue()
 
 
@@ -324,3 +335,179 @@ def test_unpack_rejects_bad_zip() -> None:
     """非法 zip 报错。"""
     with pytest.raises(BackendError):
         MineruApiBackend._unpack(b"not a zip at all")
+
+
+def test_html_table_expands_rowspan_and_colspan() -> None:
+    """合并单元格的内容会填满它覆盖的每个位置。"""
+    html = """
+    <table>
+      <tr><th rowspan="2">Method</th><th colspan="2">Score</th></tr>
+      <tr><th>Acc</th><th>F1</th></tr>
+      <tr><td>Ours</td><td>0.91</td><td>0.88</td></tr>
+    </table>
+    """
+    md = MineruApiBackend._html_table_to_markdown(html)
+    rows = [line for line in md.splitlines() if line.startswith("|") and "---" not in line]
+    assert rows[0] == "| Method | Score | Score |"
+    assert rows[1] == "| Method | Acc | F1 |"
+    assert rows[2] == "| Ours | 0.91 | 0.88 |"
+
+
+def test_table_with_caption_is_classified_as_table() -> None:
+    """表格标题与 Markdown 表格同块时仍应识别为表格。"""
+    md = (
+        "Table 1: Results\n"
+        "| Method | Score |\n"
+        "| --- | --- |\n"
+        "| Ours | 0.91 |\n"
+    )
+    _, blocks = MineruApiBackend._build_blocks(md)
+    assert len(blocks) == 1
+    assert blocks[0].kind == "table"
+
+
+def test_url_is_not_equation() -> None:
+    """MinerU 正文里的 URL 不应被误判成公式。"""
+    assert not _looks_like_equation(
+        "13https://cloudplatform.googleblog.com/2018/06/Cloud-TPU-now-offers-preemptible-pricing-and-globalavailability.html"
+    )
+
+
+def test_content_list_restores_real_pages(
+    monkeypatch: pytest.MonkeyPatch, sample_pdf: Path
+) -> None:
+    """优先使用 MinerU content_list 的真实页码。"""
+    monkeypatch.setenv("MINERU_API_TOKEN", "test-token")
+    payload = {
+        "sample_content_list.json": [
+            {"type": "text", "text": "Title of Paper", "page_idx": 0},
+            {"type": "text", "text": "1 Introduction", "page_idx": 0},
+            {
+                "type": "text",
+                "text": "This is the first paragraph of the introduction.",
+                "page_idx": 0,
+            },
+            {"type": "equation", "text": "$$ E = mc^2 $$", "page_idx": 0},
+            {
+                "type": "table",
+                "table_body": "<table><tr><td>Method</td><td>Score</td></tr><tr><td>Ours</td><td>0.91</td></tr></table>",
+                "page_idx": 1,
+            },
+            {"type": "text", "text": "2 Method", "page_idx": 1},
+            {"type": "text", "text": "Second paragraph here.", "page_idx": 1},
+        ]
+    }
+    responses = [
+        FakeResponse(200, _upload_ok()),
+        FakeResponse(200),
+        FakeResponse(200, _poll_done()),
+        FakeResponse(200, content=_zip_with_payloads(SAMPLE_MD, payload)),
+    ]
+    _patch_client(monkeypatch, responses)
+
+    doc = MineruApiBackend().parse(str(sample_pdf))
+
+    assert doc.page_count == 2
+    first = next(b for b in doc.blocks if b.text.startswith("This is the first"))
+    second = next(b for b in doc.blocks if b.text == "Second paragraph here.")
+    assert first.page == 1
+    assert second.page == 2
+    assert doc.meta["page_mapping"]["source"] == "mineru_content"
+    assert doc.meta["page_mapping"]["unmapped"] == 0
+
+
+def test_content_list_v2_restores_pages(
+    monkeypatch: pytest.MonkeyPatch, sample_pdf: Path
+) -> None:
+    """兼容按页组织的 content_list_v2 列表结构。"""
+    monkeypatch.setenv("MINERU_API_TOKEN", "test-token")
+    payload = {
+        "sample_content_list_v2.json": [
+            [{"type": "text", "text": "Title of Paper"}],
+            [{"type": "text", "text": "Second paragraph here."}],
+        ]
+    }
+    responses = [
+        FakeResponse(200, _upload_ok()),
+        FakeResponse(200),
+        FakeResponse(200, _poll_done()),
+        FakeResponse(200, content=_zip_with_payloads(SAMPLE_MD, payload)),
+    ]
+    _patch_client(monkeypatch, responses)
+
+    doc = MineruApiBackend().parse(str(sample_pdf))
+
+    second = next(b for b in doc.blocks if b.text == "Second paragraph here.")
+    assert second.page == 2
+    assert doc.meta["page_mapping"]["source"] == "mineru_content"
+
+
+def test_pdf_text_fallback_restores_pages(
+    monkeypatch: pytest.MonkeyPatch, sample_pdf: Path
+) -> None:
+    """没有结构化页码时，用原 PDF 文本做兜底映射。"""
+    monkeypatch.setenv("MINERU_API_TOKEN", "test-token")
+    md = """# Knowledge Distillation for Federated Diagnosis
+
+Federated learning enables collaborative model training without sharing raw data.
+
+Class imbalance is a well known problem in fault diagnosis datasets.
+
+We evaluate on UNSW-NB15 with three seeds and four resampling strategies.
+"""
+    responses = [
+        FakeResponse(200, _upload_ok()),
+        FakeResponse(200),
+        FakeResponse(200, _poll_done()),
+        FakeResponse(200, content=_zip_with_markdown(md)),
+    ]
+    _patch_client(monkeypatch, responses)
+
+    doc = MineruApiBackend().parse(str(sample_pdf))
+
+    assert doc.page_count == 2
+    blocks = {b.text: b for b in doc.blocks}
+    assert blocks["Federated learning enables collaborative model training without sharing raw data."].page == 1
+    assert blocks["Class imbalance is a well known problem in fault diagnosis datasets."].page == 1
+    assert blocks["We evaluate on UNSW-NB15 with three seeds and four resampling strategies."].page == 2
+    assert doc.meta["page_mapping"]["source"] == "pdf_text"
+    assert doc.meta["page_mapping"]["unmapped"] == 0
+
+
+def test_page_mapping_rejects_reordered_tokens() -> None:
+    """乱序词袋不能把片段映射到错误页面。"""
+    assert MineruApiBackend._match_page(
+        "alpha beta gamma delta epsilon",
+        [("epsilon delta gamma beta alpha", 1)],
+        ["unrelated page text"],
+    ) == 0
+
+
+def test_page_mapping_rejects_ambiguous_exact_match() -> None:
+    """相同文本出现在多个页面时保留未知页码，而不是猜第一页。"""
+    assert MineruApiBackend._match_page(
+        "repeated exact sentence",
+        [("repeated exact sentence", 1), ("repeated exact sentence", 2)],
+        [],
+    ) == 0
+
+
+def test_unknown_page_stays_zero(
+    monkeypatch: pytest.MonkeyPatch, sample_pdf: Path
+) -> None:
+    """无法可靠映射时保留 page=0，而不是伪造页码。"""
+    monkeypatch.setenv("MINERU_API_TOKEN", "test-token")
+    md = "# T\n\nThis sentence does not appear anywhere in the source PDF.\n"
+    responses = [
+        FakeResponse(200, _upload_ok()),
+        FakeResponse(200),
+        FakeResponse(200, _poll_done()),
+        FakeResponse(200, content=_zip_with_markdown(md)),
+    ]
+    _patch_client(monkeypatch, responses)
+
+    doc = MineruApiBackend().parse(str(sample_pdf))
+
+    block = next(b for b in doc.blocks if b.text.startswith("This sentence"))
+    assert block.page == 0
+    assert doc.meta["page_mapping"]["unmapped"] >= 1

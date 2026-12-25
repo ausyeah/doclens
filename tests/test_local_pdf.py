@@ -124,3 +124,47 @@ def test_doc_id_is_content_hash(sample_pdf: Path, tmp_path: Path) -> None:
     d2 = backend.parse(str(sample_pdf))
     assert d1.doc_id == d2.doc_id
     assert len(d1.doc_id) == 16
+
+
+def test_two_column_reading_order(tmp_path: Path) -> None:
+    """双栏页面先读完整左栏，再读右栏，而不是按行交错。"""
+    import pymupdf
+
+    pdf = tmp_path / "two_column.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=600, height=800)
+    page.insert_text((50, 60), "Two Column Reading Order Test", fontsize=18, fontname="hebo")
+    left_lines = ["LEFT TOP SENTENCE", "LEFT MIDDLE SENTENCE", "LEFT BOTTOM SENTENCE"]
+    right_lines = ["RIGHT TOP SENTENCE", "RIGHT MIDDLE SENTENCE", "RIGHT BOTTOM SENTENCE"]
+    for idx, text in enumerate(left_lines):
+        page.insert_text((50, 140 + idx * 45), text, fontsize=10.5)
+    for idx, text in enumerate(right_lines):
+        page.insert_text((320, 140 + idx * 45), text, fontsize=10.5)
+    doc.save(str(pdf))
+    doc.close()
+
+    parsed = LocalPdfBackend().parse(str(pdf))
+
+    positions = [parsed.markdown.index(text) for text in left_lines + right_lines]
+    assert positions == sorted(positions), parsed.markdown
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "http://image-net.org/challenges/LSVRC/2015/",
+        "Copyright 2003 ACM 1-58113-757-5/03/0010 ...$5.00",
+        "// key: document name",
+        '"<html>..."',
+        "It obtains new state-of-the-art re-",
+        "result += ParseInt(v);",
+        'Table *T = OpenOrDie("/bigtable/web/webtable");',
+        "for (int i = 1; i < argc; i++) {",
+        r"\cite{foo}",
+        r"\ref{fig:1}",
+        r"\label{eq:1}",
+    ],
+)
+def test_non_equation_lines_are_not_misclassified(text: str) -> None:
+    """URL、版权行、代码和带破折号的正文不应被当成公式。"""
+    assert not LocalPdfBackend._is_equation(text)

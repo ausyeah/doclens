@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "doclens"
-version = "0.1.0"
-description = "面向 Agent 的 PDF 文档精读 MCP 服务：结构化解析、增量索引、带页码引用的检索"
+version = "0.2.0"
+description = "面向 Agent 的可验证 PDF 证据服务：结构化解析、增量索引、引用自检与证据包"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -19,6 +19,7 @@ dependencies = [
     "fastmcp>=2.0",
     "httpx>=0.27",
     "pymupdf>=1.24",
+    "python-multipart>=0.0.9",
 ]
 
 [project.optional-dependencies]

@@ -20,7 +20,9 @@ import hashlib
 import json
 import re
 import sqlite3
+import threading
 import time
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +47,8 @@ CREATE TABLE IF NOT EXISTS documents (
     mtime        REAL NOT NULL DEFAULT 0,
     markdown     TEXT NOT NULL DEFAULT '',
     meta_json    TEXT NOT NULL DEFAULT '{}',
+    status       TEXT NOT NULL DEFAULT 'active',
+    superseded_by TEXT,
     indexed_at   REAL NOT NULL DEFAULT 0
 );
 
@@ -160,6 +164,17 @@ def _now() -> float:
     return time.time()
 
 
+def _synchronized(method):
+    """串行化共享 SQLite 连接的访问，避免多线程事务交错。"""
+
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class Store:
     """DocLens 的持久化存储。
 
@@ -175,11 +190,28 @@ class Store:
         """
         self.path = Path(path).expanduser().resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_SCHEMA)
+        self._migrate_documents()
         self._conn.commit()
 
+    def _migrate_documents(self) -> None:
+        """为旧版数据库补上文档生命周期字段。"""
+        columns = {
+            row[1] for row in self._conn.execute("PRAGMA table_info(documents)").fetchall()
+        }
+        if "status" not in columns:
+            self._conn.execute(
+                "ALTER TABLE documents ADD COLUMN status TEXT NOT NULL DEFAULT 'active'"
+            )
+        if "superseded_by" not in columns:
+            self._conn.execute(
+                "ALTER TABLE documents ADD COLUMN superseded_by TEXT"
+            )
+
+    @_synchronized
     def close(self) -> None:
         """关闭数据库连接。"""
         self._conn.close()
@@ -214,6 +246,7 @@ class Store:
             "mtime": stat.st_mtime,
         }
 
+    @_synchronized
     def existing(self, doc_id: str) -> sqlite3.Row | None:
         """按 doc_id 查文档记录。
 
@@ -226,27 +259,36 @@ class Store:
         cur = self._conn.execute("SELECT * FROM documents WHERE doc_id = ?", (doc_id,))
         return cur.fetchone()
 
-    def is_unchanged(self, doc_id: str, fingerprint: dict[str, Any]) -> bool:
+    @_synchronized
+    def is_unchanged(
+        self,
+        doc_id: str,
+        fingerprint: dict[str, Any],
+        backend: str | None = None,
+    ) -> bool:
         """判断文档是否与库中已有版本一致。
 
         Args:
             doc_id: 文档标识。
             fingerprint: :meth:`fingerprint` 的结果。
+            backend: 可选解析后端；提供时同时校验后端。
 
         Returns:
             一致返回 ``True``。
         """
         row = self.existing(doc_id)
-        if row is None:
+        if row is None or row["status"] != "active":
             return False
         return (
             row["sha256"] == fingerprint.get("sha256")
             and row["size"] == fingerprint.get("size")
+            and (backend is None or row["backend"] == backend)
         )
 
     # ------------------------------------------------------------------
     # 写入
     # ------------------------------------------------------------------
+    @_synchronized
     def save(
         self,
         doc: ParsedDocument,
@@ -263,6 +305,15 @@ class Store:
         """
         fp = fingerprint or {}
         with self._conn:
+            if source:
+                self._conn.execute(
+                    """
+                    UPDATE documents
+                    SET status = 'superseded', superseded_by = ?
+                    WHERE source = ? AND doc_id <> ? AND status = 'active'
+                    """,
+                    (doc.doc_id, source, doc.doc_id),
+                )
             old_ids = [
                 r[0]
                 for r in self._conn.execute(
@@ -344,19 +395,28 @@ class Store:
     # ------------------------------------------------------------------
     # 读取
     # ------------------------------------------------------------------
-    def list_documents(self) -> list[dict[str, Any]]:
-        """列出全部已索引文档。"""
+    @_synchronized
+    def list_documents(self, *, include_inactive: bool = False) -> list[dict[str, Any]]:
+        """列出已索引文档。
+
+        Args:
+            include_inactive: 是否包含已被新版本替换的文档。
+        """
+        where = "" if include_inactive else "WHERE d.status = 'active'"
         cur = self._conn.execute(
-            """
+            f"""
             SELECT d.doc_id, d.title, d.backend, d.page_count, d.indexed_at, d.source,
+                   d.status, d.superseded_by,
                    (SELECT COUNT(*) FROM blocks b WHERE b.doc_id = d.doc_id) AS block_count,
                    (SELECT COUNT(*) FROM headings h WHERE h.doc_id = d.doc_id) AS heading_count
             FROM documents d
+            {where}
             ORDER BY d.indexed_at DESC
             """
         )
         return [dict(row) for row in cur.fetchall()]
 
+    @_synchronized
     def get_document(self, doc_id: str) -> dict[str, Any] | None:
         """取一个文档的完整内容（含 Markdown）。"""
         row = self.existing(doc_id)
@@ -366,6 +426,7 @@ class Store:
         data["meta"] = json.loads(data.pop("meta_json") or "{}")
         return data
 
+    @_synchronized
     def get_blocks(self, doc_id: str) -> list[Block]:
         """取一个文档的全部文本块。"""
         cur = self._conn.execute(
@@ -383,6 +444,7 @@ class Store:
             for r in cur.fetchall()
         ]
 
+    @_synchronized
     def get_headings(self, doc_id: str) -> list[Heading]:
         """取一个文档的全部标题。"""
         cur = self._conn.execute(
@@ -398,9 +460,34 @@ class Store:
             for r in cur.fetchall()
         ]
 
+    @_synchronized
+    def delete_document(self, doc_id: str) -> bool:
+        """删除文档及其块、标题和 FTS 记录。
+
+        Args:
+            doc_id: 文档标识。
+
+        Returns:
+            存在并删除返回 ``True``，不存在返回 ``False``。
+        """
+        with self._conn:
+            row = self._conn.execute(
+                "SELECT block_id FROM blocks WHERE doc_id = ?", (doc_id,)
+            ).fetchall()
+            if row:
+                self._conn.executemany(
+                    "DELETE FROM blocks_fts WHERE rowid = ?",
+                    [(item[0],) for item in row],
+                )
+            self._conn.execute("DELETE FROM headings WHERE doc_id = ?", (doc_id,))
+            self._conn.execute("DELETE FROM blocks WHERE doc_id = ?", (doc_id,))
+            cur = self._conn.execute("DELETE FROM documents WHERE doc_id = ?", (doc_id,))
+            return cur.rowcount > 0
+
     # ------------------------------------------------------------------
     # 检索
     # ------------------------------------------------------------------
+    @_synchronized
     def search(
         self,
         query: str,
@@ -422,11 +509,11 @@ class Store:
             ``char_start`` / ``char_end`` / ``heading_path`` / ``kind`` / ``text`` / ``score``。
         """
         match = build_match_query(query)
-        if not match:
+        if not match or limit <= 0:
             return []
 
         params: list[Any] = [match]
-        where = ["blocks_fts MATCH ?"]
+        where = ["blocks_fts MATCH ?", "d.status = 'active'"]
         if doc_id:
             where.append("b.doc_id = ?")
             params.append(doc_id)
@@ -467,6 +554,7 @@ class Store:
             )
         return results
 
+    @_synchronized
     def locate(self, doc_id: str, needle: str, *, limit: int = 5) -> list[dict[str, Any]]:
         """在文档里定位一段原文。
 
@@ -479,7 +567,10 @@ class Store:
             命中位置列表，含所在块与块内偏移。
         """
         needle = needle.strip()
-        if not needle:
+        if not needle or limit <= 0:
+            return []
+        doc = self.get_document(doc_id)
+        if doc is None or doc["status"] != "active":
             return []
         out: list[dict[str, Any]] = []
         for b in self.get_blocks(doc_id):

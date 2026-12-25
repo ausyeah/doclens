@@ -24,11 +24,15 @@ API Key 从环境变量 ``MINERU_API_TOKEN`` 读取，不写进代码、不写�
 from __future__ import annotations
 
 import hashlib
+import html as html_lib
 import io
+import json
 import os
 import re
 import time
 import zipfile
+from dataclasses import dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
@@ -53,8 +57,13 @@ _MARKDOWN_SUFFIX = ".md"
 # MinerU 把表格输出成 HTML（带 rowspan / colspan），需要转回 Markdown 表格。
 _HTML_TABLE_RE = re.compile(r"<table.*?</table>", re.DOTALL | re.IGNORECASE)
 _HTML_ROW_RE = re.compile(r"<tr.*?</tr>", re.DOTALL | re.IGNORECASE)
-_HTML_CELL_RE = re.compile(r"<t[dh][^>]*>(.*?)</t[dh]>", re.DOTALL | re.IGNORECASE)
+_HTML_CELL_RE = re.compile(
+    r"<t[dh]([^>]*)>(.*?)</t[dh]>", re.DOTALL | re.IGNORECASE
+)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+_HTML_SPAN_ATTR_RE = re.compile(
+    r"(?:^|\s)(rowspan|colspan)\s*=\s*[\"']?(\d+)", re.IGNORECASE
+)
 
 # Markdown 里的转义字符，MinerU 会把 LaTeX 的下划线转义成 \_。
 _MD_UNESCAPE = {"\\_": "_", "\\*": "*", "\\`": "`", "\\#": "#", "\\|": "|"}
@@ -65,6 +74,20 @@ _SECTION_NUMBER_RE = re.compile(r"^(\d+(?:\.\d+)*)\.?\s+\S")
 # 公式行特征：含等号或常见数学符号，且不含中文。
 _EQUATION_CHARS = re.compile(r"[=+\-*/^_<>∑∏∫√±≤≥≠≈∞∂∇]")
 _HAS_CJK = re.compile(r"[\u4e00-\u9fff]")
+_NON_EQUATION_RE = re.compile(
+    r"(https?://|www\.|^\s*//|<[^>]+>|;\s*$|\+=|-=|\*=|/=)",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class _UnpackedResult:
+    """MinerU 结果 ZIP 解包后的可用内容。"""
+
+    markdown: str
+    images: list[str]
+    content_items: list[dict[str, Any]]
+    page_count: int
 
 
 def _looks_like_equation(text: str) -> bool:
@@ -80,6 +103,8 @@ def _looks_like_equation(text: str) -> bool:
         是否是公式行。
     """
     if not text or _HAS_CJK.search(text):
+        return False
+    if _NON_EQUATION_RE.search(text):
         return False
     if len(text) > 200:
         return False
@@ -177,9 +202,20 @@ class MineruApiBackend:
         except httpx.HTTPError as exc:
             raise BackendError(f"MinerU 请求失败: {exc}", stage="request") from exc
 
-        markdown, images = self._unpack(zip_bytes)
-        markdown = self._normalize_markdown(markdown)
+        unpacked = self._unpack_result(zip_bytes)
+        markdown = self._normalize_markdown(unpacked.markdown)
         headings, blocks = self._build_blocks(markdown)
+
+        # 原始 PDF 的页数和逐页文本是页码映射的最终兜底。即使没有文本层，
+        # page_count 仍能从 PDF 本身准确获得。
+        pdf_pages = self._read_pdf_pages(path)
+        page_count = len(pdf_pages) or unpacked.page_count
+        mapping = self._apply_page_map(
+            headings,
+            blocks,
+            unpacked.content_items,
+            pdf_pages,
+        )
 
         meta_title = self._first_heading(headings)
         return ParsedDocument(
@@ -188,14 +224,15 @@ class MineruApiBackend:
             markdown=markdown,
             headings=headings,
             blocks=blocks,
-            page_count=self._estimate_pages(markdown),
+            page_count=page_count,
             backend=self.name,
             meta={
                 "file_name": path.name,
                 "file_size": len(raw),
                 "sha256": doc_id,
                 "batch_id": batch_id,
-                "image_count": len(images),
+                "image_count": len(unpacked.images),
+                "page_mapping": mapping,
             },
         )
 
@@ -347,18 +384,38 @@ class MineruApiBackend:
     def _unpack(zip_bytes: bytes) -> tuple[str, list[str]]:
         """从结果 zip 里取出 Markdown 与图片文件名列表。
 
-        MinerU 的结果 zip 里通常包含一个 ``full.md``（或类似命名的
-        Markdown 文件）以及若干图片。目录结构在不同版本间会有差异，
-        所以这里遍历整个 zip，挑出所有 Markdown 文件，取内容最长的一份。
+        为了兼容旧调用方，这里只返回最初的两项；需要页码信息时使用
+        :meth:`_unpack_result`。
 
         Args:
             zip_bytes: zip 字节。
 
         Returns:
             ``(markdown 文本, 图片文件名列表)``。
+        """
+        result = MineruApiBackend._unpack_result(zip_bytes)
+        return result.markdown, result.images
+
+    @staticmethod
+    def _unpack_result(zip_bytes: bytes) -> _UnpackedResult:
+        """从结果 zip 里取出 Markdown、图片和可用的结构化内容。
+
+        MinerU 不同版本/入口的 ZIP 内容会有差异。常见可用字段包括：
+
+        - ``*_content_list.json``：扁平内容列表，每项带从 0 开始的 ``page_idx``；
+        - ``*_content_list_v2.json``：按页组织的新结构；
+        - ``structured_content.json``：带 ``pages`` 的消费端结构。
+
+        优先使用这些结构恢复真实页码；没有时后续回退到原 PDF 文本对齐。
+
+        Args:
+            zip_bytes: zip 字节。
+
+        Returns:
+            :class:`_UnpackedResult`。
 
         Raises:
-            BackendError: zip 里找不到 Markdown。
+            BackendError: zip 非法或找不到 Markdown。
         """
         try:
             archive = zipfile.ZipFile(io.BytesIO(zip_bytes))
@@ -366,8 +423,8 @@ class MineruApiBackend:
             raise BackendError(f"结果不是合法的 zip: {exc}", stage="unpack") from exc
 
         best_text = ""
-        best_name = ""
         images: list[str] = []
+        json_payloads: list[tuple[int, str, Any]] = []
         with archive:
             for info in archive.infolist():
                 if info.is_dir():
@@ -377,21 +434,303 @@ class MineruApiBackend:
                 if lower.endswith((".png", ".jpg", ".jpeg", ".webp")):
                     images.append(name)
                     continue
-                if not lower.endswith(_MARKDOWN_SUFFIX):
-                    continue
                 try:
-                    text = archive.read(info).decode("utf-8", errors="replace")
+                    raw = archive.read(info)
                 except Exception:
                     continue
-                if len(text) > len(best_text):
-                    best_text = text
-                    best_name = name
+                if lower.endswith(_MARKDOWN_SUFFIX):
+                    text = raw.decode("utf-8", errors="replace")
+                    if len(text) > len(best_text):
+                        best_text = text
+                    continue
+                if lower.endswith(".json"):
+                    try:
+                        payload = json.loads(raw.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        continue
+                    if "content_list_v2" in lower:
+                        priority = 0
+                    elif "content_list" in lower:
+                        priority = 1
+                    elif "structured_content" in lower:
+                        priority = 2
+                    elif "middle" in lower:
+                        priority = 3
+                    else:
+                        continue
+                    json_payloads.append((priority, name, payload))
 
         if not best_text:
             raise BackendError(
                 "结果 zip 里没有找到 Markdown 文件", stage="unpack"
             )
-        return best_text, images
+
+        content_items: list[dict[str, Any]] = []
+        page_count = 0
+        for _, _, payload in sorted(json_payloads, key=lambda item: item[0]):
+            items, pages = MineruApiBackend._flatten_content_payload(payload)
+            if items:
+                content_items = items
+                page_count = pages
+                break
+
+        return _UnpackedResult(
+            markdown=best_text,
+            images=images,
+            content_items=content_items,
+            page_count=page_count,
+        )
+
+    @staticmethod
+    def _flatten_content_payload(payload: Any) -> tuple[list[dict[str, Any]], int]:
+        """把不同版本的 MinerU JSON 结构统一成带页码的内容项列表。
+
+        Args:
+            payload: 从 ZIP 中读出的 JSON 对象。
+
+        Returns:
+            ``(内容项列表, 页数)``。无法识别时返回空列表和 0。
+        """
+        if isinstance(payload, list):
+            if payload and all(isinstance(page, list) for page in payload):
+                items = []
+                for default_idx, page in enumerate(payload):
+                    for block in page:
+                        if not isinstance(block, dict):
+                            continue
+                        item = dict(block)
+                        item.setdefault("page_idx", default_idx)
+                        items.append(item)
+            else:
+                items = [item for item in payload if isinstance(item, dict)]
+        elif isinstance(payload, dict) and isinstance(payload.get("pages"), list):
+            items = []
+            for default_idx, page in enumerate(payload["pages"]):
+                if not isinstance(page, dict):
+                    continue
+                page_idx = page.get("page_idx", default_idx)
+                for block in page.get("blocks") or []:
+                    if not isinstance(block, dict):
+                        continue
+                    item = dict(block)
+                    item.setdefault("page_idx", page_idx)
+                    items.append(item)
+        else:
+            return [], 0
+
+        pages = 0
+        normalized: list[dict[str, Any]] = []
+        for item in items:
+            try:
+                page_idx = int(item.get("page_idx", 0))
+            except (TypeError, ValueError):
+                page_idx = 0
+            copied = dict(item)
+            copied["page_idx"] = page_idx
+            normalized.append(copied)
+            pages = max(pages, page_idx + 1)
+        return normalized, pages
+
+    @staticmethod
+    def _content_item_text(item: dict[str, Any]) -> str:
+        """从 MinerU 内容项中取出可用于页码对齐的文本。
+
+        Args:
+            item: 结构化内容项。
+
+        Returns:
+            归一化前的文本。
+        """
+        kind = str(item.get("type") or "text").lower()
+        if kind == "table":
+            body = item.get("table_body") or item.get("content") or ""
+            if isinstance(body, str) and "<table" in body.lower():
+                return MineruApiBackend._html_table_to_markdown(body)
+            return str(body)
+        if kind == "list":
+            values = item.get("list_items") or []
+            return "\n".join(str(value) for value in values)
+        if kind == "code":
+            return str(item.get("code_body") or item.get("content") or "")
+        return str(item.get("text") or item.get("content") or "")
+
+    @staticmethod
+    def _read_pdf_pages(path: Path) -> list[str]:
+        """读取原 PDF 的逐页文本，供页码映射兜底。
+
+        Args:
+            path: PDF 路径。
+
+        Returns:
+            每页文本；PDF 无法打开时返回空列表。
+        """
+        try:
+            import pymupdf
+        except ImportError:
+            return []
+        try:
+            with pymupdf.open(str(path)) as doc:
+                return [page.get_text("text") for page in doc]
+        except Exception:
+            return []
+
+    @staticmethod
+    def _normalize_for_match(text: str) -> str:
+        """归一化文本，减少 Markdown 标记和空白对页码对齐的干扰。"""
+        text = text.strip()
+        text = re.sub(r"^#{1,6}\s+", "", text)
+        if text.startswith("$$") and text.endswith("$$"):
+            text = text[2:-2]
+        elif text.startswith("$") and text.endswith("$"):
+            text = text[1:-1]
+        text = re.sub(r"\s+", " ", text)
+        return text.strip().lower()
+
+    @staticmethod
+    def _token_sequence(text: str) -> list[str]:
+        """切成有序词序列，供页码兜底匹配使用。"""
+        return re.findall(r"[a-z0-9\u4e00-\u9fff]+", text)
+
+    @staticmethod
+    def _ordered_token_coverage(needle: list[str], haystack: list[str]) -> float:
+        """计算有序词序列覆盖率，避免乱序词袋造成误映射。"""
+        if not needle or not haystack:
+            return 0.0
+        matcher = SequenceMatcher(None, needle, haystack, autojunk=False)
+        matched = sum(block.size for block in matcher.get_matching_blocks())
+        return matched / len(needle)
+
+    @staticmethod
+    def _match_page(
+        text: str,
+        content_candidates: list[tuple[str, int]],
+        pdf_pages: list[str],
+    ) -> int:
+        """把一段 Markdown 文本映射到最可能的页码。
+
+        先使用 MinerU 结构化内容做精确/词面匹配，再回退到原 PDF 逐页文本。
+        无法 confident 匹配时返回 0，表示页码未知，避免伪造引用。
+
+        Args:
+            text: Markdown 块或标题文本。
+            content_candidates: ``(归一化文本, 页码)`` 列表。
+            pdf_pages: 原 PDF 逐页文本。
+
+        Returns:
+            1 起始页码；无法确定时返回 0。
+        """
+        normalized = MineruApiBackend._normalize_for_match(text)
+        if not normalized:
+            return 0
+
+        exact_pages = {
+            page for candidate, page in content_candidates if candidate == normalized
+        }
+        if len(exact_pages) == 1:
+            return next(iter(exact_pages))
+        if len(exact_pages) > 1:
+            return 0
+
+        partial_pages = {
+            page
+            for candidate, page in content_candidates
+            if min(len(candidate), len(normalized)) >= 8
+            and (candidate in normalized or normalized in candidate)
+        }
+        if len(partial_pages) == 1:
+            return next(iter(partial_pages))
+        if len(partial_pages) > 1:
+            return 0
+
+        block_tokens = MineruApiBackend._token_sequence(normalized)
+        if len(normalized) < 4 or not block_tokens:
+            return 0
+        best_page = 0
+        best_score = 0.0
+        best_pages: set[int] = set()
+        for candidate, page in content_candidates:
+            score = MineruApiBackend._ordered_token_coverage(
+                block_tokens, MineruApiBackend._token_sequence(candidate)
+            )
+            if score > best_score + 1e-12:
+                best_score = score
+                best_pages = {page}
+            elif abs(score - best_score) <= 1e-12:
+                best_pages.add(page)
+        if best_score >= 0.9 and len(best_pages) == 1:
+            return next(iter(best_pages))
+
+        normalized_pages = [MineruApiBackend._normalize_for_match(page) for page in pdf_pages]
+        substring_pages = {
+            page_no
+            for page_no, page_text in enumerate(normalized_pages, start=1)
+            if page_text and (normalized in page_text or page_text in normalized)
+        }
+        if len(substring_pages) == 1:
+            return next(iter(substring_pages))
+        if len(substring_pages) > 1:
+            return 0
+
+        best_page = 0
+        best_score = 0.0
+        best_pages = set()
+        for page_no, page_text in enumerate(normalized_pages, start=1):
+            score = MineruApiBackend._ordered_token_coverage(
+                block_tokens, MineruApiBackend._token_sequence(page_text)
+            )
+            if score > best_score + 1e-12:
+                best_score = score
+                best_pages = {page_no}
+            elif abs(score - best_score) <= 1e-12:
+                best_pages.add(page_no)
+        if best_score >= 0.9 and len(best_pages) == 1:
+            return next(iter(best_pages))
+        return 0
+
+    @staticmethod
+    def _apply_page_map(
+        headings: list[Heading],
+        blocks: list[Block],
+        content_items: list[dict[str, Any]],
+        pdf_pages: list[str],
+    ) -> dict[str, Any]:
+        """为标题和块恢复真实页码，并返回映射统计。
+
+        Args:
+            headings: 标题列表，原地修改。
+            blocks: 块列表，原地修改。
+            content_items: MinerU 结构化内容项。
+            pdf_pages: 原 PDF 逐页文本。
+
+        Returns:
+            映射来源、已映射数量和未映射数量。
+        """
+        candidates: list[tuple[str, int]] = []
+        for item in content_items:
+            try:
+                page = int(item.get("page_idx", 0)) + 1
+            except (TypeError, ValueError):
+                continue
+            text = MineruApiBackend._content_item_text(item)
+            normalized = MineruApiBackend._normalize_for_match(text)
+            if normalized:
+                candidates.append((normalized, page))
+
+        mapped = 0
+        total = 0
+        for obj in [*headings, *blocks]:
+            total += 1
+            page = MineruApiBackend._match_page(obj.text, candidates, pdf_pages)
+            obj.page = page
+            if page > 0:
+                mapped += 1
+
+        return {
+            "source": "mineru_content" if candidates else "pdf_text",
+            "mapped": mapped,
+            "unmapped": total - mapped,
+            "total": total,
+        }
 
     @staticmethod
     def _html_table_to_markdown(html: str) -> str:
@@ -408,20 +747,63 @@ class MineruApiBackend:
             Markdown 表格文本；解析不出来时返回空串。
         """
         rows: list[list[str]] = []
+        occupied: dict[int, dict[int, str]] = {}
+        row_count = 0
         for row_html in _HTML_ROW_RE.findall(html):
-            cells: list[str] = []
-            for cell_html in _HTML_CELL_RE.findall(row_html):
+            row_idx = row_count
+            row_count += 1
+            while len(rows) <= row_idx:
+                rows.append([])
+            rows[row_idx] = []
+            col_idx = 0
+            for attrs, cell_html in _HTML_CELL_RE.findall(row_html):
+                while col_idx in occupied.get(row_idx, {}):
+                    col_idx += 1
+
                 text = _HTML_TAG_RE.sub("", cell_html)
+                text = html_lib.unescape(text)
                 text = re.sub(r"\s+", " ", text).strip()
-                cells.append(text)
-            if cells:
-                rows.append(cells)
+
+                spans = {
+                    name.lower(): int(value)
+                    for name, value in _HTML_SPAN_ATTR_RE.findall(attrs)
+                }
+                rowspan = max(1, min(spans.get("rowspan", 1), 1000))
+                colspan = max(1, min(spans.get("colspan", 1), 1000))
+
+                while len(rows[row_idx]) < col_idx:
+                    rows[row_idx].append("")
+                for offset in range(colspan):
+                    if len(rows[row_idx]) <= col_idx + offset:
+                        rows[row_idx].append("")
+                    rows[row_idx][col_idx + offset] = text
+                for future_row in range(row_idx + 1, row_idx + rowspan):
+                    while len(rows) <= future_row:
+                        rows.append([])
+                    future = occupied.setdefault(future_row, {})
+                    for offset in range(colspan):
+                        future[col_idx + offset] = text
+                col_idx += colspan
+
+            while len(rows[row_idx]) < (max(occupied.get(row_idx, {}), default=-1) + 1):
+                rows[row_idx].append("")
 
         if not rows:
             return ""
 
-        width = max(len(r) for r in rows)
-        padded = [r + [""] * (width - len(r)) for r in rows]
+        width = max(
+            [len(row) for row in rows]
+            + [max(cells, default=-1) + 1 for cells in occupied.values()]
+        )
+        padded: list[list[str]] = []
+        for row_idx, row in enumerate(rows):
+            values = list(row)
+            for col_idx, text in occupied.get(row_idx, {}).items():
+                while len(values) <= col_idx:
+                    values.append("")
+                values[col_idx] = text
+            values.extend([""] * (width - len(values)))
+            padded.append(values)
         lines = ["| " + " | ".join(padded[0]) + " |"]
         lines.append("| " + " | ".join(["---"] * width) + " |")
         for row in padded[1:]:
@@ -528,7 +910,11 @@ class MineruApiBackend:
                 kind = "equation"
             elif text.lstrip().startswith("<table"):
                 kind = "table"
-            elif all(table_row_re.match(line) for line in text.splitlines() if line.strip()):
+            elif sum(
+                1
+                for line in text.splitlines()
+                if line.strip() and table_row_re.match(line)
+            ) >= 2:
                 kind = "table"
             elif _looks_like_equation(text):
                 kind = "equation"

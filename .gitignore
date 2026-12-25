@@ -46,6 +46,12 @@ samples/
 *.pdf
 !tests/**/*.pdf
 
+# 真实 PDF 评测缓存（只提交 manifest，不提交论文原文）
+tests/real/cache/
+
+# 对话导出（可能包含密钥，绝不入库）
+ses_*.json
+
 # 临时提交消息文件
 .msg*.txt
 .commit_msg.txt

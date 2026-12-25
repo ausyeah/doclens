@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """DocLens 的 MCP 服务器。
 
-对外暴露 9 个工具，分四组：
+对外暴露 12 个工具，分五组：
 
-- **摄取**：`index_document` / `list_documents` / `reindex_document`
+- **摄取**：`index_document` / `list_documents` / `reindex_document` / `delete_document`
 - **检索**：`search` / `read_document`
 - **精读**：`document_toc` / `extract_tables` / `extract_equations`
-- **引用**：`locate`
+- **引用**：`locate` / `verify_citation`
+- **证据**：`evidence_bundle`
 
 传输方式有两种：
 
@@ -22,8 +23,11 @@ from pathlib import Path
 from typing import Any
 
 from fastmcp import FastMCP
+from pydantic import StrictBool, StrictInt
 
+from . import __version__
 from .backends.base import BackendError
+from .citations import CitationVerifier
 from .pipeline import IngestPipeline
 from .store import Store
 
@@ -34,10 +38,33 @@ INSTRUCTIONS = """DocLens 把 PDF / 论文解析成结构化文本，提供带�
 
 典型用法：
 1. 先 `list_documents` 看已索引哪些文档；
-2. 用 `search` 定位相关内容，命中结果自带 `page` 与 `char_start`；
-3. 用 `read_document` 读取某一段原文，用 `locate` 把结论回溯到原文位置。
+2. 优先用 `evidence_bundle` 一次获取原文、页码、章节、上下文和引用自检结果；
+3. 需要精确定位时用 `locate`，需要复核某条引用时用 `verify_citation`；
+4. 用 `read_document` 读取某一段原文。
 
-引用时建议带上 `page` 与 `heading_path`，让用户能自己核对。"""
+引用时带上 `citation_id`、`page` 与 `heading_path`。`verify_citation` 只验证引用位置，
+不证明结论被原文支持；遇到 `warning` 或 `unverifiable` 必须明确告诉用户。"""
+
+
+def _format_equation_latex(text: str) -> str:
+    """把块文本格式化为 LaTeX，避免重复包裹 ``$$``。
+
+    本地后端的块文本不含公式定界符，而 MinerU 的块文本通常已经包含
+    ``$$``。这里统一处理两种来源，保证 ``extract_equations`` 不会输出
+    ``$$ $$ ... $$ $$``。
+
+    Args:
+        text: 公式块文本。
+
+    Returns:
+        带一层 ``$$`` 定界符的 LaTeX。
+    """
+    value = text.strip()
+    if value.startswith("$$") and value.endswith("$$"):
+        return value
+    if value.startswith("$") and value.endswith("$"):
+        value = value[1:-1].strip()
+    return f"$$ {value} $$"
 
 
 def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
@@ -52,18 +79,19 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
     resolved = Path(db_path).expanduser() if db_path else DEFAULT_DB
     store = Store(resolved)
     pipeline = IngestPipeline(store)
+    verifier = CitationVerifier(store)
 
     mcp = FastMCP(
         name="doclens",
         instructions=INSTRUCTIONS,
-        version="0.1.0",
+        version=__version__,
     )
 
     # ------------------------------------------------------------------
     # 摄取组
     # ------------------------------------------------------------------
     @mcp.tool
-    def index_document(path: str, *, force: bool = False, title: str | None = None) -> dict[str, Any]:
+    def index_document(path: str, *, force: StrictBool = False, title: str | None = None) -> dict[str, Any]:
         """索引一个 PDF 文档。
 
         同一个文件重复索引时，若内容未变化会自动跳过解析（增量）。
@@ -82,13 +110,16 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
             return {"status": "failed", "reason": str(exc), "stage": exc.stage}
 
     @mcp.tool
-    def list_documents() -> list[dict[str, Any]]:
-        """列出已索引的全部文档。
+    def list_documents(*, include_inactive: StrictBool = False) -> list[dict[str, Any]]:
+        """列出已索引文档。
+
+        Args:
+            include_inactive: 是否包含已被新版本替换的历史文档。
 
         Returns:
-            每个文档含 doc_id、标题、页数、块数、索引时间。
+            每个文档含 doc_id、标题、页数、块数、索引时间和状态。
         """
-        return store.list_documents()
+        return store.list_documents(include_inactive=include_inactive)
 
     @mcp.tool
     def reindex_document(
@@ -113,6 +144,22 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
             return pipe.ingest_file(path, force=True, title=title)
         except BackendError as exc:
             return {"status": "failed", "reason": str(exc), "stage": exc.stage}
+
+    @mcp.tool
+    def delete_document(doc_id: str) -> dict[str, Any]:
+        """删除文档及其块、标题和检索索引。
+
+        Args:
+            doc_id: 文档标识。
+
+        Returns:
+            删除状态；文档不存在时返回 ``status="not_found"``。
+        """
+        deleted = store.delete_document(doc_id)
+        return {
+            "doc_id": doc_id,
+            "status": "deleted" if deleted else "not_found",
+        }
 
     # ------------------------------------------------------------------
     # 检索组
@@ -163,8 +210,8 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
             含标题、页数与正文内容的字典。
         """
         doc = store.get_document(doc_id)
-        if doc is None:
-            return {"error": f"文档不存在: {doc_id}"}
+        if doc is None or doc["status"] != "active":
+            return {"error": f"文档不存在或已失效: {doc_id}"}
 
         blocks = store.get_blocks(doc_id)
         picked = [
@@ -202,6 +249,9 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         Returns:
             每个标题含层级、文本、页码与字符偏移。
         """
+        doc = store.get_document(doc_id)
+        if doc is None or doc["status"] != "active":
+            return []
         return [
             {
                 "level": h.level,
@@ -223,6 +273,9 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         Returns:
             每个表格含所在页码与 Markdown 格式的表格文本。
         """
+        doc = store.get_document(doc_id)
+        if doc is None or doc["status"] != "active":
+            return []
         out: list[dict[str, Any]] = []
         for b in store.get_blocks(doc_id):
             if b.kind != "table":
@@ -251,6 +304,9 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         Returns:
             每个公式含所在页码、原文与 LaTeX 形式。
         """
+        doc = store.get_document(doc_id)
+        if doc is None or doc["status"] != "active":
+            return []
         out: list[dict[str, Any]] = []
         for b in store.get_blocks(doc_id):
             if b.kind != "equation":
@@ -263,7 +319,7 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
                     "char_start": b.char_start,
                     "char_end": b.char_end,
                     "heading_path": list(b.heading_path),
-                    "latex": f"$$ {b.text} $$",
+                    "latex": _format_equation_latex(b.text),
                     "text": b.text,
                 }
             )
@@ -289,13 +345,83 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         """
         return store.locate(doc_id, snippet, limit=limit)
 
+    @mcp.tool
+    def verify_citation(
+        doc_id: str,
+        quote: str,
+        *,
+        page: StrictInt | None = None,
+        heading_path: list[str] | None = None,
+        char_start: StrictInt | None = None,
+        char_end: StrictInt | None = None,
+    ) -> dict[str, Any]:
+        """校验一条引用是否位于它声称的位置。
+
+        检查字符偏移、块边界、页码、章节路径、文档版本，并在源 PDF 可用时
+        核对页面文本。该工具不判断结论是否得到原文支持。
+
+        Args:
+            doc_id: 文档标识。
+            quote: 被引用的原文。
+            page: 声称的页码，从 1 开始；留空表示由文档内容推断。
+            heading_path: 声称的章节路径；留空表示不做章节校验。
+            char_start: 声称的起始字符偏移；与 char_end 同时提供。
+            char_end: 声称的结束字符偏移；与 char_start 同时提供。
+
+        Returns:
+            含 citation_id、status、checks、warnings 与 provenance 的字典。
+            status 为 verified / warning / unverifiable。
+        """
+        return verifier.verify(
+            doc_id,
+            quote,
+            page=page,
+            heading_path=heading_path,
+            char_start=char_start,
+            char_end=char_end,
+        )
+
+    @mcp.tool
+    def evidence_bundle(
+        query: str,
+        *,
+        doc_ids: list[str] | None = None,
+        top_k: StrictInt = 5,
+        context_chars: StrictInt = 120,
+    ) -> dict[str, Any]:
+        """一次返回带自检结果的原文证据包。
+
+        Args:
+            query: 检索语句，中英文均可。
+            doc_ids: 限定文档列表；不传表示检索全部 active 文档，传空列表返回空结果。
+            top_k: 返回证据条数，默认 5，范围 1--20。
+            context_chars: 每条证据前后保留的上下文字符数，默认 120。
+
+        Returns:
+            含证据列表、citation_id、页码、章节、上下文、校验状态和来源的字典。
+        """
+        return verifier.evidence_bundle(
+            query,
+            doc_ids=doc_ids,
+            top_k=top_k,
+            context_chars=context_chars,
+        )
+
     # 把 store 挂在 server 上，方便测试与高级用法取用
     mcp.doclens_store = store  # type: ignore[attr-defined]
     mcp.doclens_pipeline = pipeline  # type: ignore[attr-defined]
+    mcp.doclens_verifier = verifier  # type: ignore[attr-defined]
     return mcp
 
 
-def build_http_app(db_path: str | os.PathLike[str] | None = None):
+def build_http_app(
+    db_path: str | os.PathLike[str] | None = None,
+    *,
+    allowed_roots: list[str | os.PathLike[str]] | None = None,
+    upload_dir: str | os.PathLike[str] | None = None,
+    max_upload_bytes: int = 50 * 1024 * 1024,
+    max_pages: int = 500,
+):
     """构造带 REST 路由的 ASGI 应用。
 
     FastMCP 自带的 ``http_app`` 只挂 MCP 端点。这里把 REST 路由
@@ -303,28 +429,57 @@ def build_http_app(db_path: str | os.PathLike[str] | None = None):
 
     Args:
         db_path: SQLite 数据库路径。
+        allowed_roots: 允许通过 REST ``path`` 摄入的文档根目录。
+        upload_dir: REST 上传文件保存目录。
+        max_upload_bytes: 上传文件大小上限。
+        max_pages: 单篇 PDF 页数上限。
 
     Returns:
         带 lifespan 的 Starlette 应用。
     """
+    from contextlib import asynccontextmanager
+
     from starlette.applications import Starlette
     from starlette.routing import Mount
 
+    from .jobs import JobManager
     from .rest import build_rest_routes
 
     resolved = Path(db_path).expanduser() if db_path else DEFAULT_DB
     store = Store(resolved)
     pipeline = IngestPipeline(store)
+    jobs = JobManager(resolved)
 
     mcp = build_server(resolved)
+    mcp_store = getattr(mcp, "doclens_store", None)
     mcp_app = mcp.http_app(path="/mcp", transport="http")
 
-    routes = build_rest_routes(store, pipeline)
+    routes = build_rest_routes(
+        store,
+        pipeline,
+        allowed_roots=allowed_roots,
+        upload_dir=upload_dir,
+        max_upload_bytes=max_upload_bytes,
+        max_pages=max_pages,
+        jobs=jobs,
+    )
     routes.append(Mount("/", app=mcp_app))
 
-    app = Starlette(routes=routes, lifespan=mcp_app.lifespan)
+    @asynccontextmanager
+    async def lifespan(app):
+        async with mcp_app.lifespan(app):
+            try:
+                yield
+            finally:
+                jobs.close()
+                store.close()
+                if mcp_store is not None and mcp_store is not store:
+                    mcp_store.close()
+
+    app = Starlette(routes=routes, lifespan=lifespan)
     app.state.doclens_store = store  # type: ignore[attr-defined]
     app.state.doclens_pipeline = pipeline  # type: ignore[attr-defined]
+    app.state.doclens_jobs = jobs  # type: ignore[attr-defined]
     return app
 
 
@@ -351,6 +506,25 @@ def main() -> None:  # pragma: no cover - 入口
         default=os.environ.get("DOCLENS_MCP_PATH", "/mcp"),
         help="HTTP 模式下的 MCP 端点路径",
     )
+    parser.add_argument(
+        "--allow-root",
+        action="append",
+        default=None,
+        help="REST 路径摄入允许的文档根目录，可重复",
+    )
+    parser.add_argument("--upload-dir", default=None, help="REST 上传目录")
+    parser.add_argument(
+        "--max-upload-mb",
+        type=int,
+        default=int(os.environ.get("DOCLENS_MAX_UPLOAD_MB", "50")),
+        help="上传大小上限 MB",
+    )
+    parser.add_argument(
+        "--max-pages",
+        type=int,
+        default=int(os.environ.get("DOCLENS_MAX_PAGES", "500")),
+        help="单篇 PDF 页数上限",
+    )
     args = parser.parse_args()
 
     if args.transport == "stdio":
@@ -359,7 +533,13 @@ def main() -> None:  # pragma: no cover - 入口
     else:
         import uvicorn
 
-        app = build_http_app(args.db)
+        app = build_http_app(
+            args.db,
+            allowed_roots=args.allow_root,
+            upload_dir=args.upload_dir,
+            max_upload_bytes=args.max_upload_mb * 1024 * 1024,
+            max_pages=args.max_pages,
+        )
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
 
 

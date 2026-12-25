@@ -88,7 +88,9 @@ class IngestPipeline:
         # doc_id 由内容哈希派生，因此在解析前就能算出，能先做增量判定。
         doc_id = fingerprint["sha256"][:16]
 
-        if not force and self.store.is_unchanged(doc_id, fingerprint):
+        if not force and self.store.is_unchanged(
+            doc_id, fingerprint, backend=self.backend.name
+        ):
             row = self.store.existing(doc_id)
             return {
                 "doc_id": doc_id,
