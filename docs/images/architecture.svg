@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="560" viewBox="0 0 1280 560" role="img" aria-labelledby="title desc">
+  <title id="title">DocLens architecture</title>
+  <desc id="desc">PDF parsing backends feed a unified document model, SQLite FTS5 retrieval, citation verification, and MCP, REST, and Web interfaces.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1020"/>
+      <stop offset="1" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="core" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#172554"/>
+      <stop offset="1" stop-color="#1e293b"/>
+    </linearGradient>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#60a5fa"/>
+    </marker>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000" flood-opacity=".28"/>
+    </filter>
+  </defs>
+  <rect width="1280" height="560" rx="24" fill="url(#bg)"/>
+  <text x="48" y="52" fill="#f8fafc" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="24" font-weight="700">DocLens · Verifiable PDF Evidence Pipeline</text>
+  <text x="48" y="80" fill="#94a3b8" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="14">From source PDF to agent-ready evidence with page, offset, provenance, and deterministic checks.</text>
+
+  <g font-family="Inter,Segoe UI,Arial,sans-serif" text-anchor="middle">
+    <text x="170" y="126" fill="#93c5fd" font-size="12" font-weight="700" letter-spacing="2">CLIENTS</text>
+    <text x="640" y="126" fill="#93c5fd" font-size="12" font-weight="700" letter-spacing="2">DOCLENS CORE</text>
+    <text x="1110" y="126" fill="#93c5fd" font-size="12" font-weight="700" letter-spacing="2">OUTPUT</text>
+
+    <g filter="url(#shadow)">
+      <rect x="48" y="146" width="244" height="64" rx="14" fill="#111c33" stroke="#334155"/>
+      <text x="170" y="173" fill="#e2e8f0" font-size="15" font-weight="650">Claude Code / Cursor</text>
+      <text x="170" y="194" fill="#94a3b8" font-size="12">MCP over stdio</text>
+
+      <rect x="48" y="224" width="244" height="64" rx="14" fill="#111c33" stroke="#334155"/>
+      <text x="170" y="251" fill="#e2e8f0" font-size="15" font-weight="650">Dify / HTTP clients</text>
+      <text x="170" y="272" fill="#94a3b8" font-size="12">MCP HTTP + REST</text>
+
+      <rect x="48" y="302" width="244" height="64" rx="14" fill="#111c33" stroke="#334155"/>
+      <text x="170" y="329" fill="#e2e8f0" font-size="15" font-weight="650">Browser</text>
+      <text x="170" y="350" fill="#94a3b8" font-size="12">Web evidence console</text>
+    </g>
+
+    <path d="M292 178 H352" stroke="#60a5fa" stroke-width="2" marker-end="url(#arrow)"/>
+    <path d="M292 256 H352" stroke="#60a5fa" stroke-width="2" marker-end="url(#arrow)"/>
+    <path d="M292 334 H352" stroke="#60a5fa" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <rect x="352" y="146" width="576" height="220" rx="20" fill="url(#core)" stroke="#3b82f6" filter="url(#shadow)"/>
+    <text x="640" y="176" fill="#dbeafe" font-size="16" font-weight="700">DocLens Service</text>
+
+    <rect x="376" y="196" width="160" height="70" rx="12" fill="#0f172a" stroke="#475569"/>
+    <text x="456" y="224" fill="#f8fafc" font-size="14" font-weight="650">Ingest</text>
+    <text x="456" y="246" fill="#94a3b8" font-size="11">hash · parse · chunk</text>
+
+    <rect x="552" y="196" width="160" height="70" rx="12" fill="#0f172a" stroke="#475569"/>
+    <text x="632" y="224" fill="#f8fafc" font-size="14" font-weight="650">Retrieve</text>
+    <text x="632" y="246" fill="#94a3b8" font-size="11">FTS5 · 2-gram · BM25</text>
+
+    <rect x="728" y="196" width="176" height="70" rx="12" fill="#0f172a" stroke="#475569"/>
+    <text x="816" y="224" fill="#f8fafc" font-size="14" font-weight="650">Verify</text>
+    <text x="816" y="246" fill="#94a3b8" font-size="11">offset · page · version</text>
+
+    <rect x="376" y="286" width="244" height="56" rx="12" fill="#0f172a" stroke="#475569"/>
+    <text x="498" y="310" fill="#e2e8f0" font-size="13" font-weight="650">Unified ParsedDocument</text>
+    <text x="498" y="330" fill="#94a3b8" font-size="11">Markdown · blocks · headings</text>
+
+    <rect x="636" y="286" width="268" height="56" rx="12" fill="#0f172a" stroke="#475569"/>
+    <text x="770" y="310" fill="#e2e8f0" font-size="13" font-weight="650">SQLite + FTS5</text>
+    <text x="770" y="330" fill="#94a3b8" font-size="11">documents · blocks · inverted index</text>
+
+    <path d="M928 202 H984" stroke="#60a5fa" stroke-width="2" marker-end="url(#arrow)"/>
+    <path d="M928 318 H984" stroke="#60a5fa" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <rect x="984" y="146" width="248" height="220" rx="20" fill="#111c33" stroke="#334155" filter="url(#shadow)"/>
+    <text x="1108" y="176" fill="#dbeafe" font-size="16" font-weight="700">Evidence Bundle</text>
+    <text x="1108" y="208" fill="#e2e8f0" font-size="13">original quote</text>
+    <text x="1108" y="232" fill="#e2e8f0" font-size="13">page + char range</text>
+    <text x="1108" y="256" fill="#e2e8f0" font-size="13">heading path</text>
+    <text x="1108" y="280" fill="#e2e8f0" font-size="13">citation_id</text>
+    <text x="1108" y="304" fill="#e2e8f0" font-size="13">verification status</text>
+    <text x="1108" y="328" fill="#e2e8f0" font-size="13">source provenance</text>
+    <text x="1108" y="350" fill="#94a3b8" font-size="11">verified · warning · unverifiable</text>
+
+    <rect x="48" y="420" width="504" height="92" rx="16" fill="#111c33" stroke="#334155"/>
+    <text x="64" y="443" fill="#93c5fd" font-size="11" font-weight="700" letter-spacing="1.6" text-anchor="start">PARSE BACKENDS</text>
+    <rect x="64" y="454" width="220" height="44" rx="10" fill="#0f172a" stroke="#475569"/>
+    <text x="174" y="473" fill="#f8fafc" font-size="13" font-weight="650">PyMuPDF</text>
+    <text x="174" y="489" fill="#94a3b8" font-size="10">local · offline · default</text>
+    <rect x="300" y="454" width="236" height="44" rx="10" fill="#0f172a" stroke="#475569"/>
+    <text x="418" y="473" fill="#f8fafc" font-size="13" font-weight="650">MinerU API</text>
+    <text x="418" y="489" fill="#94a3b8" font-size="10">optional · high fidelity</text>
+    <path d="M300 420 V392 H456 V366" stroke="#60a5fa" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <rect x="640" y="420" width="592" height="92" rx="16" fill="#0f172a" stroke="#475569"/>
+    <text x="936" y="454" fill="#e2e8f0" font-size="14" font-weight="650">Deterministic by design</text>
+    <text x="936" y="480" fill="#94a3b8" font-size="12">No embedding model required for the default path</text>
+    <text x="936" y="499" fill="#94a3b8" font-size="12">CPU-friendly · incremental indexing · source-backed verification</text>
+  </g>
+</svg>

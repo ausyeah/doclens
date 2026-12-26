@@ -1,58 +1,193 @@
+<div align="center">
+
+<img src="src/doclens/web/favicon.svg" width="76" height="76" alt="DocLens logo">
+
 # DocLens
 
-**面向 Agent 的可验证 PDF 证据服务。** 把 PDF / 论文解析成结构化 Markdown，为 Agent 提供检索、精读、页码/字符级引用与引用自检能力。
+**A verifiable PDF evidence layer for agents.**<br>
+面向 Agent 的可验证 PDF 证据服务：把 PDF / 论文解析成结构化证据，让每一次引用都能回到原文。
 
-纯 CPU、可离线、增量索引，同时提供 MCP（Streamable HTTP / stdio）与 REST 两种接入方式。Agent 拿到的不仅是原文片段，还有可复核的 `citation_id`、页码、章节和校验状态。
+[![CI](https://github.com/ausyeah/doclens/actions/workflows/ci.yml/badge.svg)](https://github.com/ausyeah/doclens/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![MCP](https://img.shields.io/badge/MCP-compatible-8b5cf6)](https://modelcontextprotocol.io/)
+[![License](https://img.shields.io/badge/License-MIT-22c55e)](LICENSE)
+[![Version](https://img.shields.io/badge/version-0.2.0-0ea5e9)](https://github.com/ausyeah/doclens)
 
+</div>
+
+<p align="center">
+  <img src="docs/images/ui-overview.png" alt="DocLens Web Console — self-attention search with five evidence items" width="100%">
+</p>
+
+<p align="center"><em>检索 <code>self-attention</code>：一次返回 5 条原文证据，4 条 verified、1 条 warning，并可直接打开引用检查器。</em></p>
+
+---
+
+## 项目定位
+
+大模型读 PDF 时，常见做法只有两种：
+
+1. 把全文塞进上下文：成本高、容易漏，而且很难定位来源；
+2. 让模型自己抽取文本：容易破坏双栏顺序、表格和公式，引用也难以复核。
+
+DocLens 把这条链路做成一个可被 Agent 调用的服务：
+
+> **不只返回文本片段，而是返回带有页码、字符区间、章节、`citation_id` 和校验状态的原文证据。**
+
+默认路径纯 CPU、可离线，不依赖向量数据库或嵌入模型；同时支持 MCP、REST 和 Web 控制台三种使用方式。
+
+| 普通 PDF RAG | DocLens |
+|---|---|
+| 返回若干文本 chunk | 返回可回查的 evidence bundle |
+| 页码和引用靠模型手工拼接 | 页码、字符区间、章节随证据一起返回 |
+| 引用是否存在无法自动确认 | 确定性检查引用位置、版本和源 PDF |
+| 解析、检索、引用彼此割裂 | 解析 → 索引 → 检索 → 校验一体化 |
+| 通常需要 embedding / 向量库 | 默认使用 SQLite FTS5，轻量离线 |
+
+---
+
+## 核心能力
+
+### 双解析后端，统一文档模型
+
+- **PyMuPDF**：默认后端，本地离线、零配置、CPU 运行；
+- **MinerU API**：可选高保真后端，适合复杂版式、表格和公式；
+- 两个后端都输出同一个 `ParsedDocument`：Markdown、标题、文本块、页码和字符区间；
+- 上层检索与引用逻辑不依赖具体解析器，新增后端不需要改动上层代码。
+
+### 中英文全文检索
+
+- SQLite **FTS5** 倒排索引；
+- 中文按 **2-gram** 切分，英文和数字按单词切分；
+- 查询使用 OR 召回、**BM25** 排序；
+- 不依赖中文分词库，也不需要常驻 GPU 模型。
+
+### 可验证引用
+
+每条证据都可以携带：
+
+- 原文片段；
+- 页码；
+- 字符区间 `char_start` / `char_end`；
+- 章节路径 `heading_path`；
+- `citation_id`；
+- 校验状态与来源信息。
+
+`citation_id` 绑定文档内容哈希和字符区间。文档更新后，旧版本会被标记为 `superseded`，旧引用不会继续被当作当前有效证据。
+
+### MCP + REST + Web
+
+- **12 个 MCP 工具**：推荐给 Claude Code、Cursor、Gemini CLI 等 Agent 客户端；
+- **12 个 REST 接口**：方便 Dify、后端服务和自定义应用接入；
+- **Web 控制台**：上传 PDF、查看检索结果、检查引用、回读原文；
+- MCP 支持 `stdio` 和 Streamable HTTP 两种传输方式。
+
+### 工程化
+
+- 内容哈希判重，未变化文档跳过解析；
+- 安全上传：目录白名单、文件大小和页数限制；
+- 异步索引任务：`queued → running → completed / failed`；
+- 文档版本管理：新内容替换旧版本，历史版本默认不参与检索；
+- 前端不依赖 CDN 或构建工具，静态资源随 Python 包一起分发。
+
+---
+
+## Web 控制台
+
+启动 HTTP 服务：
+
+```powershell
+doclens --db data/doclens.db serve --transport http --host 127.0.0.1 --port 8182
 ```
-┌──────────────┐   ┌──────────────┐   ┌──────────────┐
-│ Claude Code  │   │   Cursor     │   │    Dify      │
-│ Claude Desktop│  │  Gemini CLI  │   │ (只支持 HTTP) │
-└──────┬───────┘   └──────┬───────┘   └──────┬───────┘
-       │  stdio            │  stdio            │ Streamable HTTP
-       └───────────────────┴───────────────────┘
-                           ▼
-                  ┌────────────────────┐
-                  │    DocLens Server  │
-                  │  12 个 MCP 工具      │
-                  │  + 12 个 REST 接口   │
-                  └─────────┬──────────┘
-                            ▼
-        ┌───────────────────┴───────────────────┐
-        ▼                                       ▼
-┌────────────────┐                    ┌────────────────────┐
-│ backend: local │                    │ backend: mineru_api│
-│ PyMuPDF 离线   │                    │ MinerU 云 API v4   │
-│ 默认，零配置   │                    │ 可选，高保真       │
-└────────┬───────┘                    └─────────┬──────────┘
-         └───────────────────┬───────────────────┘
-                             ▼
-                  ┌────────────────────┐
-                  │  SQLite + FTS5     │
-                  │  文档 / 块 / 倒排   │
-                  └────────────────────┘
+
+打开 <http://127.0.0.1:8182/>。
+
+<p align="center">
+  <img src="docs/images/citation-inspector.png" alt="DocLens citation inspector" width="100%">
+</p>
+
+引用检查器会展示：
+
+- 原文证据与校验状态；
+- 文档、页码、字符区间和章节；
+- `citation_id`；
+- 文档存在、版本、偏移、页码、页面文本等确定性检查；
+- 来源文件、内容哈希和索引时间。
+
+<p align="center">
+  <img src="docs/images/ui-light.png" alt="DocLens light theme and responsive layout" width="100%">
+</p>
+
+控制台支持深色 / 浅色主题、移动端侧边栏、PDF 拖拽上传、浏览器本地对话历史，以及 IME 安全的 Enter 发送。
+
+---
+
+## 架构
+
+<p align="center">
+  <img src="docs/images/architecture.png" alt="DocLens architecture" width="100%">
+</p>
+
+核心数据流：
+
+```text
+PDF
+  → PyMuPDF / MinerU 解析
+  → ParsedDocument（Markdown + blocks + headings + page mapping）
+  → 内容哈希判重与增量索引
+  → SQLite + FTS5
+  → search / read / locate
+  → evidence_bundle
+  → citation_id + verification
+  → MCP / REST / Web
 ```
+
+### 模块划分
+
+| 模块 | 职责 |
+|---|---|
+| `backends/` | 将不同 PDF 解析器适配为统一文档模型 |
+| `pipeline.py` | 文件摄取、哈希判重、分块与索引 |
+| `models.py` | `Heading`、`Block`、`ParsedDocument` 数据结构 |
+| `store.py` | SQLite 文档、文本块、标题与 FTS5 索引 |
+| `citations.py` | 引用定位、证据包与确定性校验 |
+| `server.py` | MCP 工具定义与 Agent 使用指引 |
+| `rest.py` | REST API、上传、后台任务与安全限制 |
+| `web/` | 无构建步骤的 Web 控制台 |
+| `evaluation.py` | 真实 PDF 评测框架 |
 
 ---
 
 ## 快速开始
 
+### 1. 安装
+
+需要 Python 3.10 或更高版本。
+
 ```powershell
 git clone https://github.com/ausyeah/doclens.git
 cd doclens
-pip install -e .
+
+python -m pip install -e .
 ```
 
-本地开发目录：`C:\Users\26315\projects\doclens\`
+开发环境：
+
+```powershell
+python -m pip install -e ".[dev]"
+python -m pytest
+```
+
+### 2. 命令行使用
 
 ```powershell
 # 解析单个 PDF，输出 Markdown
 doclens parse paper.pdf --out paper.md
 
-# 建立索引（重复执行会自动跳过没变的文件）
+# 建立索引；重复执行会自动跳过未变化文件
 doclens index papers/
 
-# 检索
+# 全文检索
 doclens search "知识蒸馏"
 
 # 获取带引用自检结果的证据包
@@ -62,107 +197,90 @@ doclens evidence "class imbalance" --json
 doclens verify <doc_id> "Class imbalance is a well known problem..." --page 1 --json
 ```
 
-启动 MCP 服务：
+### 3. 启动 Web 控制台
 
 ```powershell
-# stdio（Claude Code / Cursor / Claude Desktop）
-doclens serve --transport stdio
-
-# Streamable HTTP（Dify 等只支持 HTTP 的客户端）
-doclens serve --transport http --host 127.0.0.1 --port 8182
+doclens --db data/doclens.db serve --transport http --host 127.0.0.1 --port 8182
 ```
 
----
+然后打开 <http://127.0.0.1:8182/>，上传 PDF 或检索已索引文档。
 
-## 它解决什么问题
+### 4. 接入 MCP
 
-Agent 读 PDF 通常只有两种笨办法：把全文塞进上下文（贵且容易漏），或者自己写正则抠文本（脆且会丢表格公式）。
+Claude Code：
 
-DocLens 把这件事做成 Agent 可调用的工具，并且补上了 RAG 里最容易被忽略的一环——**可验证的引用定位**：
+```powershell
+claude mcp add doclens -- doclens serve --transport stdio
+```
+
+Cursor / Claude Desktop 配置：
 
 ```json
 {
-  "citation_id": "cit_...",
-  "text": "Class imbalance is a well known problem in fault diagnosis datasets.",
-  "page": 1,
-  "char_start": 412,
-  "char_end": 491,
-  "heading_path": ["论文标题", "Introduction", "Motivation"],
-  "verification": {
-    "status": "verified",
-    "checks": {
-      "offset_exact": true,
-      "page_text_match": true,
-      "version_current": true
+  "mcpServers": {
+    "doclens": {
+      "command": "doclens",
+      "args": ["serve", "--transport", "stdio"]
     }
   }
 }
 ```
 
-`verify_citation` 会检查字符偏移、块边界、页码、章节路径和文档版本，并在源 PDF 可用时核对页面文本。它验证的是“引用位置是否正确”，不自动证明“结论是否被原文支持”；无法可靠检查时会返回 `warning` 或 `unverifiable`，不会伪装成成功。
+如果使用虚拟环境，`command` 应写虚拟环境中的可执行文件完整路径，例如 Windows 下的 `.venv\Scripts\doclens.exe`。
+
+更多安装提示词见 [`docs/ai-install-prompt.md`](docs/ai-install-prompt.md)。
 
 ---
 
 ## MCP 工具
 
-### 摄取
+### 摄取与管理
 
 | 工具 | 说明 |
 |---|---|
 | `index_document` | 索引一个 PDF，内容未变时自动跳过解析 |
 | `list_documents` | 列出已索引文档与状态 |
-| `reindex_document` | 强制重新解析（后端或参数变更时用） |
+| `reindex_document` | 强制重新解析 |
 | `delete_document` | 删除文档及其块、标题和检索索引 |
 
-### 检索
+### 检索与精读
 
 | 工具 | 说明 |
 |---|---|
-| `search` | 全文检索，中英文均可，返回带页码引用的片段 |
-| `read_document` | 按页码区间或全文读取正文 |
+| `search` | 中英文全文检索，支持文档范围与数量限制 |
+| `read_document` | 读取正文，支持页码范围 |
+| `document_toc` | 获取标题层级与页码 |
+| `extract_tables` | 提取表格，支持按页码过滤 |
+| `extract_equations` | 提取公式，支持按页码过滤 |
 
-### 精读
-
-| 工具 | 说明 |
-|---|---|
-| `document_toc` | 标题层级目录 |
-| `extract_tables` | 表格抽取（Markdown 格式） |
-| `extract_equations` | 公式抽取（LaTeX 格式） |
-
-### 引用
+### 定位与证据
 
 | 工具 | 说明 |
 |---|---|
-| `locate` | 给定原文片段，返回精确位置（页码 + 字符区间 + 上下文） |
-| `verify_citation` | 校验引用的偏移、页码、章节、版本与源 PDF 页面文本 |
-
-### 证据
-
-| 工具 | 说明 |
-|---|---|
+| `locate` | 在文档中定位原文片段 |
+| `verify_citation` | 校验引用的偏移、页码、章节、版本与源 PDF |
 | `evidence_bundle` | 一次返回原文、页码、章节、上下文、`citation_id` 与自检状态 |
 
 ---
 
-## REST 接口
-
-与 MCP 共用同一套逻辑，方便非 MCP 客户端接入与调试。
+## REST API
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/health` | 探活 |
-| GET | `/documents` | 列出文档，`?include_inactive=true` 可包含历史版本 |
-| DELETE | `/documents/{doc_id}` | 删除文档及索引 |
-| POST | `/index` | 提交路径摄入任务 `{"path": "..."}`，返回 `202 + job_id` |
-| POST | `/upload` | multipart 上传 PDF 并提交摄入任务 |
-| GET | `/jobs/{job_id}` | 查询后台任务状态和结果 |
-| GET | `/jobs` | 列出全部后台任务 |
-| POST | `/search` | 检索 `{"query": "..."}` |
-| POST | `/read` | 读取正文，支持 `start_page` / `end_page` |
-| POST | `/locate` | 定位原文 `{"doc_id": "...", "snippet": "..."}` |
-| POST | `/verify` | 校验引用 `{"doc_id": "...", "quote": "...", "page": 1}` |
-| POST | `/evidence` | 获取证据包 `{"query": "...", "doc_ids": ["..."], "top_k": 5}` |
-| POST | `/mcp` | MCP Streamable HTTP 端点 |
+| `GET` | `/health` | 健康检查 |
+| `GET` | `/documents` | 列出文档 |
+| `DELETE` | `/documents/{doc_id}` | 删除文档 |
+| `POST` | `/search` | 全文检索 |
+| `POST` | `/index` | 索引白名单目录中的 PDF |
+| `POST` | `/upload` | 上传 PDF 并创建异步索引任务 |
+| `GET` | `/jobs` | 列出后台任务 |
+| `GET` | `/jobs/{job_id}` | 查询任务状态和结果 |
+| `POST` | `/read` | 读取正文 |
+| `POST` | `/locate` | 定位原文片段 |
+| `POST` | `/verify` | 校验引用 |
+| `POST` | `/evidence` | 获取证据包 |
+
+示例：
 
 ```powershell
 curl http://127.0.0.1:8182/search -X POST -H "Content-Type: application/json" `
@@ -170,275 +288,196 @@ curl http://127.0.0.1:8182/search -X POST -H "Content-Type: application/json" `
 
 curl http://127.0.0.1:8182/evidence -X POST -H "Content-Type: application/json" `
   -d '{"query": "class imbalance", "top_k": 3}'
-
-curl http://127.0.0.1:8182/verify -X POST -H "Content-Type: application/json" `
-  -d '{"doc_id": "...", "quote": "Class imbalance...", "page": 1}'
 ```
 
-### 安全摄入与后台任务
+### 安全上传
 
-REST 的 `/index` 只允许读取 `--allow-root` 指定的目录（默认当前目录），避免远程调用方索引服务器上的任意 PDF。远程客户端应使用 `/upload`：
+REST 的 `/index` 只允许读取启动时 `--allow-root` 指定的目录，避免远程调用方索引服务器任意路径。远程客户端应使用 `/upload`：
 
 ```powershell
 curl http://127.0.0.1:8182/upload -F "file=@paper.pdf" -F "title=My Paper"
-# {"job_id":"...","status":"queued"}
-
-curl http://127.0.0.1:8182/jobs/<job_id>
-# queued → running → completed / failed
 ```
 
-上传默认限制 50 MB、单篇 500 页，可通过 `--max-upload-mb` 和 `--max-pages` 调整。相同来源路径出现新内容时，旧版本会标记为 `superseded`，不再参与检索；历史版本可通过 `?include_inactive=true` 查看。
+上传默认限制 50 MB、单篇 500 页，可通过 `--max-upload-mb` 和 `--max-pages` 调整。
 
 ---
 
-## Web 控制台
+## 证据包与引用校验
 
-启动 HTTP 服务后，直接打开 <http://127.0.0.1:8182/>：
-
-```powershell
-doclens serve --transport http --host 127.0.0.1 --port 8182
-```
-
-Web 控制台提供 Codex 风格的对话工作台：左侧管理对话与文档，中间检索 PDF 证据，右侧检查引用。支持本地上传 PDF、后台索引状态、工具调用卡片、`citation_id` 复制、重新校验和原文上下文查看。前端不依赖 CDN 或外部构建工具，MCP 端点仍为 `/mcp`。
-
----
-
-## 客户端接入
-
-MCP 是 DocLens 推荐的接入方式。客户端会启动 `doclens serve --transport stdio` 子进程，并通过工具调用完成索引、检索、精读和引用复核。
-
-### 1. 先安装并建立索引
-
-```powershell
-git clone https://github.com/ausyeah/doclens.git
-cd doclens
-python -m venv .venv
-# Windows PowerShell:
-.\.venv\Scripts\Activate.ps1
-# macOS / Linux:
-# source .venv/bin/activate
-
-python -m pip install -e .
-doclens --version
-doclens index "C:\path\to\papers"
-doclens docs
-```
-
-如果使用虚拟环境，MCP 配置里的 `command` 要写成虚拟环境里的可执行文件路径，例如 Windows 的 `.venv\Scripts\doclens.exe`，而不是只写 `doclens`。
-
-### 2. Claude Code
-
-在项目目录或用户目录执行：
-
-```powershell
-claude mcp add doclens -- doclens serve --transport stdio
-```
-
-使用虚拟环境时，把 `doclens` 换成完整路径。然后重新加载 Claude Code，确认工具列表中出现 `doclens`。
-
-### 3. Cursor
-
-编辑 `~/.cursor/mcp.json`（Windows 为 `%USERPROFILE%\.cursor\mcp.json`）：
+一次 `evidence_bundle` 调用返回的不只是文本：
 
 ```json
 {
-  "mcpServers": {
-    "doclens": {
-      "command": "doclens",
-      "args": ["serve", "--transport", "stdio"]
+  "citation_id": "cit_2769d05213e4dd103a604565",
+  "title": "Attention Is All You Need",
+  "page": 6,
+  "char_start": 16756,
+  "char_end": 16774,
+  "heading_path": ["Attention Is All You Need", "Introduction", "Why Self-Attention"],
+  "text": "Why Self-Attention",
+  "verification": {
+    "status": "verified",
+    "checks": {
+      "document_exists": true,
+      "version_current": true,
+      "quote_found": true,
+      "offset_exact": true,
+      "page_in_range": true,
+      "page_matches_index": true,
+      "page_text_match": true,
+      "heading_valid": true,
+      "block_offset_valid": true
     }
+  },
+  "provenance": {
+    "backend": "local",
+    "content_sha256": "bdfaa68d8984f0dc...",
+    "page_mapping": null
   }
 }
 ```
 
-保存后重启 Cursor，或在 MCP 设置中重新加载。
+### 校验状态
 
-### 4. Claude Desktop
+| 状态 | 含义 |
+|---|---|
+| `verified` | 所有可执行的确定性检查通过 |
+| `warning` | 引用存在，但存在多页匹配、源文件不可用或结构化块无法整页比对等歧义 |
+| `unverifiable` | 偏移、页码、章节、版本或页面文本检查失败 |
 
-编辑 `claude_desktop_config.json`：
+### 校验边界
 
-- Windows：`%APPDATA%\Claude\claude_desktop_config.json`
-- macOS：`~/Library/Application Support/Claude/claude_desktop_config.json`
-- Linux：`~/.config/Claude/claude_desktop_config.json`
+DocLens 验证的是：
 
-配置内容：
+> **引用位置是否正确、原文是否存在、版本是否当前。**
 
-```json
-{
-  "mcpServers": {
-    "doclens": {
-      "command": "doclens",
-      "args": ["serve", "--transport", "stdio"]
-    }
-  }
-}
-```
+它不自动证明：
 
-保存后完全退出并重启 Claude Desktop。
+> **模型结论是否真的被原文支持。**
 
-### 5. Gemini CLI
+答案级可靠性仍需要额外的标注集、检索评测或事实核查模块。
 
-编辑 `~/.gemini/settings.json`：
+### 页面文本检查
 
-```json
-{
-  "mcpServers": {
-    "doclens": {
-      "command": "doclens",
-      "args": ["serve", "--transport", "stdio"]
-    }
-  }
-}
-```
-
-### 6. Dify 或其他 HTTP 客户端
-
-先启动 HTTP 服务：
-
-```powershell
-doclens serve --transport http --host 127.0.0.1 --port 8182
-```
-
-然后在客户端填写：
-
-- Server URL：`http://127.0.0.1:8182/mcp`
-- Tools：从服务端自动拉取
-
-HTTP 模式下 REST 与 MCP 共用同一个端口。
-
-### 7. 验证接入
-
-重新加载 MCP 后，可以直接对 Agent 说：
-
-```text
-列出 DocLens 中已索引的文档。
-```
-
-```text
-用 DocLens 的 evidence_bundle 查找 class imbalance 相关证据，
-并给每一条证据附上 citation_id、页码和 verification.status。
-```
-
-```text
-复核这条引用：文档 <doc_id>，原文 “...” ，声称在第 3 页。
-如果状态不是 verified，请明确说明原因。
-```
-
-### 8. 让 AI 帮你安装
-
-完整可复制提示词见 [docs/ai-install-prompt.md](docs/ai-install-prompt.md)。提示词要求 AI 备份原配置、使用稳定安装目录、验证工具列表，并做一次 `evidence_bundle` 端到端测试。
+源 PDF 可用时，校验器会读取对应页面，使用归一化词序列覆盖率核对原文，并结合 PDF 文本块处理连字符、脚注和双栏交错带来的抽取噪声。表格和公式块会跳过整页文本包含检查，避免 Markdown 与 PDF 原始阅读顺序不同造成误报。
 
 ---
 
-## 与 MinerU Document Explorer 的区别
+## 真实 PDF 评测
 
-官方 [MinerU Document Explorer](https://github.com/opendatalab/MinerU-Document-Explorer) 是同一赛道上的成熟项目（★650+，MIT）。DocLens 不是它的替代品，定位不同：
+评测集包含 **8 篇真实论文 + 1 个扫描件负样本**，覆盖单栏、双栏、表格、公式、代码和阅读顺序。PDF 原文只下载到本地缓存，不提交到 Git。
 
-| | MinerU Document Explorer（官方） | DocLens（本项目） |
-|---|---|---|
-| 语言 | TypeScript / Node | Python |
-| 形态 | 重型知识引擎（检索 + 精读 + Wiki 摄取，15 个工具） | 轻量证据服务（检索 + 精读 + 引用自检，12 个工具） |
-| 依赖 | QMD：本地嵌入模型 + 重排序模型常驻 VRAM | 纯 CPU，无重模型 |
-| 冷启动 | 5–15 秒 | 秒级 |
-| 部署 | 需要 Node + 显存 | `pip install` 即可 |
-| 引用定位 | 非核心能力 | 每个片段都带页码 + 字符区间，并支持确定性引用自检 |
-| 增量索引 | 侧重知识库演进 | 内容哈希级增量，重复摄入不重复解析 |
-| 解析后端 | MinerU 为主 | 本地 PyMuPDF（默认）/ MinerU 云 API（可选） |
+| 指标 | 本次结果 |
+|---|---:|
+| 文档解析成功 | 9 / 9 |
+| 页数检查 | 100% |
+| 非空 / 负样本行为 | 100% |
+| 字符偏移一致 | 873 / 873（100%） |
+| 标注片段页码准确率 | 100% |
+| 阅读顺序准确率 | 100% |
+| 预设表格检查项通过率 | 100% |
+| 预设公式检查项通过率 | 100% |
+| 片段唯一页准确率 | 81.25% |
+| 片段页码歧义率 | 18.75% |
 
-一句话：**要重型知识引擎和 Wiki 协作，用官方的；要轻量、可离线、带精确引用、能在任何一台笔记本上跑，用 DocLens。**
+> 唯一页准确率不是 100%，因为部分片段会同时出现在摘要和正文。系统会保留这种真实歧义并返回 `warning`，而不是强行伪装成唯一命中。
 
----
-
-## 设计要点
-
-### 可插拔解析后端
-
-`Backend` 协议只有一个方法 `parse(source) -> ParsedDocument`。上层（分块、索引、检索、引用）只依赖这个结构，因此加一个新后端不需要动上层代码。
-
-- `LocalPdfBackend`：PyMuPDF 离线解析，默认后端，零配置
-- `MineruApiBackend`：MinerU 云 API v4，高保真，需要 `MINERU_API_TOKEN`
-
-启用云端后端：
-
-```bash
-export MINERU_API_TOKEN=<你的 token>
-doclens index papers/ --backend mineru_api
-```
-
-**MinerU 云端注意两点**：
-
-1. **默认直连**。MinerU 的服务节点在中国大陆，本机若配了 `HTTP_PROXY` / `HTTPS_PROXY`，走代理反而可能连不上，因此客户端默认 `trust_env=False` 强制直连。需要走代理时传 `trust_env=True`。
-2. **响应结构是嵌套的**：任务状态在 `data.extract_result[0].state`，压缩包地址在 `data.extract_result[0].full_zip_url`。轮询时按这个结构取值，状态流转是 `waiting-file` → `running` → `done` / `failed`。
-
-### 增量索引
-
-文档指纹取 `(sha256, size)`。指纹一致就直接跳过解析——重复摄入一批论文不会重复消耗时间。`doc_id` 由内容哈希派生，因此解析之前就能算出，可以先判增量再解析。
-
-### 中文可检索
-
-SQLite 内置的 FTS5 分词器会把一整串汉字当成一个 token，中文基本没法检索。DocLens 在入库前自己把中文切成 2-gram、英文数字切成单词，写入索引；查询时用同样规则切词并以 OR 召回、bm25 排序。中文检索因此开箱可用，不依赖任何中文分词库。
-
-### 精确的字符偏移
-
-块（block）是检索与引用的最小单位。每个块都保证 `markdown[char_start:char_end]` 恰好等于块文本——这有专门的单元测试守着，因为引用定位全靠这个性质。
-
-### 可验证引用
-
-`verify_citation` 在字符偏移不变量之上增加确定性检查：页码范围、预期页命中、页码唯一性、章节路径、文档版本和源 PDF 页面文本。`citation_id` 绑定内容哈希与字符区间，文档更新后旧引用会失效。
-
-`evidence_bundle` 把检索、上下文和引用自检合成一次调用，Agent 可以直接传播 `citation_id`，减少手工复制页码和偏移造成的错误。页面文本检查使用归一化词序列覆盖率，并结合 PDF 文本块，容忍连字符、脚注和双栏交错带来的抽取噪声。校验状态分为：
-
-- `verified`：全部确定性检查通过；
-- `warning`：引用存在，但有多页匹配、源文件不可用等歧义；
-- `unverifiable`：偏移、页码、章节、版本或页面文本检查失败。
-
-### 表格抽取
-
-PyMuPDF 自带的 `Table.extract()` 在部分 PDF 上会把 `0.812` 拆成 `0812` 和 `.`。DocLens 只用 `find_tables()` 定位表格结构（行列矩形），单元格内容改用 words 做几何命中填充，实测数值完整。
-
-MinerU 云端返回的是 HTML `<table>`（带 `rowspan` / `colspan`），则转成 Markdown 表格，合并单元格的内容会填进它覆盖的每个位置——对检索和引用来说"内容存在"比"精确还原版式"更重要。
-
----
-
-## 开发
-
-```powershell
-pip install -e ".[dev]"
-pytest
-```
-
-测试覆盖：Markdown 转换、标题层级、表格与公式抽取、字符偏移精度、引用自检、证据包、增量跳过、中文检索、MCP 工具契约、REST 接口、MinerU 四步流程（用假 HTTP 客户端，不需要 Key）。
-
-CI 在 Ubuntu + Windows、Python 3.10 + 3.12 上跑。
-
-### 真实 PDF 评测
-
-仓库额外维护一份真实论文评测清单，覆盖单栏/双栏、表格、公式、代码和扫描件。PDF 原文只下载到本地缓存，不提交到 Git：
+运行评测：
 
 ```powershell
 python scripts/download_real_fixtures.py
 doclens eval tests/real/manifest.json --out data/real-eval.json
 ```
 
-评测指标包括页数、非空文档、字符区间精确率、片段页码准确率、片段唯一页准确率、片段歧义率、阅读顺序准确率、表格/公式命中率和空页率。扫描件使用 `expected.nonempty=false` 作为负样本，验证无文本层文档不会被误报为成功解析。
+自动化测试共 **177 项**：默认运行 **176 项通过、1 项跳过**；跳过项是可选的真实 PDF 集成测试，需要下载样本并设置 `DOCLENS_REAL_PDFS=1` 后运行。CI 在 Ubuntu / Windows × Python 3.10 / 3.12 上执行测试和打包检查。
 
-其中 `snippet_page_accuracy` 只要求预期页出现在命中页中；`snippet_unique_page_accuracy` 进一步要求片段只对应一个页面，`snippet_ambiguity_rate` 用来暴露重复片段带来的页码歧义。
+---
+
+## 设计细节
+
+### 可插拔解析后端
+
+`Backend` 协议只要求实现：
+
+```python
+parse(source) -> ParsedDocument
+```
+
+上层分块、索引、检索和引用只依赖 `ParsedDocument`，因此新增 OCR 或其他文档解析器时，不需要修改检索和校验逻辑。
+
+### 增量索引
+
+文档指纹取 `(sha256, size)`。指纹一致时直接跳过解析；`doc_id` 由内容哈希派生，因此解析前就能判断是否已经索引。
+
+### 中文检索
+
+SQLite 默认分词器会把一整串汉字当作一个 token。DocLens 在入库前将中文切成 2-gram，例如：
+
+```text
+机器学习 → 机器 / 器学 / 学习
+```
+
+查询时使用同样规则，以 OR 召回、BM25 排序。
+
+### 精确字符偏移
+
+块是检索与引用的最小单位。每个块都保证：
+
+```python
+markdown[block.char_start:block.char_end] == block.text
+```
+
+这条不变量由单元测试和真实 PDF 评测共同守护。
+
+### 表格抽取
+
+PyMuPDF 的表格结构定位和单元格文本填充分开处理，避免部分 PDF 中 `0.812` 被拆成 `0812` 和 `.`。MinerU 返回的 HTML 表格会转换为 Markdown，并展开合并单元格覆盖的内容。
+
+---
+
+## 与 MinerU 的关系
+
+DocLens 不是 MinerU 的替代品。
+
+- **MinerU** 负责高保真文档解析；
+- **DocLens** 负责把解析结果变成可检索、可回查、可校验的 Agent 证据；
+
+MinerU 是可选后端之一。默认 PyMuPDF 路径完全可以脱离 MinerU 运行。
+
+---
+
+## 路线图
+
+- [ ] OCR 后端，支持扫描件 PDF
+- [ ] 可选 embedding 检索与重排序
+- [ ] 页面级 bbox 坐标与原文高亮
+- [ ] 更大规模、带人工标注的检索与事实性评测集
+- [ ] 多租户、鉴权和生产级部署配置
+- [ ] 分布式后台任务与可观测性
 
 ---
 
 ## 已知限制
 
-- 扫描件（无文本层）本地后端解析不出内容，需要 OCR 或走 MinerU 云后端
-- 复杂多栏、交错栏或强版式 PDF 仍可能出现阅读顺序错误；当前支持常见双栏的几何分栏
-- MinerU 优先使用结构化 `page_idx`，缺失时回退到原 PDF 文本对齐；无法可靠映射的块保留 `page=0`，并在 `meta.page_mapping` 中记录未映射数量
-- 块级偏移精确到字符，但没有保留页面内 bbox 坐标
-- `verify_citation` 验证的是引用位置，不判断结论是否得到原文支持；答案级可靠性需要单独的标注集和评测
-- 源 PDF 不可用或哈希缺失时，页面文本检查会降级为 `warning`；源 PDF 内容与索引哈希不一致时返回 `unverifiable`。表格和公式块跳过整页文本包含检查，因为 Markdown 与 PDF 原始阅读顺序可能不同
+- 扫描件（无文本层）本地后端无法抽取内容，需要 OCR 或 MinerU；
+- 复杂多栏、交错栏或强版式 PDF 仍可能出现阅读顺序错误；
+- MinerU 无法可靠映射页码的块会保留 `page=0`，并记录未映射数量；
+- 当前保留字符级偏移，但没有页面内 bbox 坐标；
+- `verify_citation` 验证引用位置，不判断结论是否得到原文支持；
+- 源 PDF 不可用或哈希缺失时，页面文本检查会降级为 `warning`；
+- 当前异步任务是单机实现，不是分布式任务系统。
 
 ---
 
-如果 DocLens 对你有帮助，欢迎点一个 [GitHub Star](https://github.com/ausyeah/doclens)。
+## 贡献
+
+欢迎提交 Issue 和 Pull Request。提交前请确保：
+
+```powershell
+python -m pytest
+python -m build
+```
 
 ## License
 
-MIT
+[MIT](LICENSE)
