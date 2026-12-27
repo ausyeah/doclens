@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """DocLens 的 MCP 服务器。
 
-对外暴露 12 个工具，分五组：
+对外暴露 13 个工具，分六组：
 
 - **摄取**：`index_document` / `list_documents` / `reindex_document` / `delete_document`
+- **图片眼睛**：`inspect_image`
 - **检索**：`search` / `read_document`
 - **精读**：`document_toc` / `extract_tables` / `extract_equations`
 - **引用**：`locate` / `verify_citation`
@@ -34,13 +35,14 @@ from .store import Store
 # 默认数据库位置：用户目录下的 .doclens/index.db
 DEFAULT_DB = Path.home() / ".doclens" / "index.db"
 
-INSTRUCTIONS = """DocLens 把 PDF / 论文解析成结构化文本，提供带页码引用的检索与精读。
+INSTRUCTIONS = """DocLens 把 PDF / 文字图片解析成结构化文本，提供带页码或图片区域引用的检索与精读。
 
 典型用法：
 1. 先 `list_documents` 看已索引哪些文档；
 2. 优先用 `evidence_bundle` 一次获取原文、页码、章节、上下文和引用自检结果；
 3. 需要精确定位时用 `locate`，需要复核某条引用时用 `verify_citation`；
-4. 用 `read_document` 读取某一段原文。
+4. 用 `read_document` 读取某一段原文；
+5. 想直接“看”一张本地文字图片时，用 `inspect_image` 获取自动 OCR 文本、bbox 和置信度；它不描述非文字画面。
 
 引用时带上 `citation_id`、`page` 与 `heading_path`。`verify_citation` 只验证引用位置，
 不证明结论被原文支持；遇到 `warning` 或 `unverifiable` 必须明确告诉用户。"""
@@ -92,12 +94,12 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
     # ------------------------------------------------------------------
     @mcp.tool
     def index_document(path: str, *, force: StrictBool = False, title: str | None = None) -> dict[str, Any]:
-        """索引一个 PDF 文档。
+        """索引一个 PDF 或文字图片。
 
         同一个文件重复索引时，若内容未变化会自动跳过解析（增量）。
 
         Args:
-            path: PDF 文件的本地路径。
+            path: PDF 或文字图片的本地路径。
             force: 为 true 时忽略增量判定，强制重新解析。
             title: 可选的标题覆盖值。
 
@@ -106,6 +108,27 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         """
         try:
             return pipeline.ingest_file(path, force=force, title=title)
+        except BackendError as exc:
+            return {"status": "failed", "reason": str(exc), "stage": exc.stage}
+
+    @mcp.tool
+    def inspect_image(path: str) -> dict[str, Any]:
+        """自动识别本地图片中的文字，不写入索引。
+
+        适合没有原生多模态能力的模型：把文字图片作为“眼睛”，返回 OCR 文本、
+        原图 bbox、置信度与自动内容分类。它是文字视觉，不描述非文字画面；
+        非文字图片不会伪装成成功解析。
+
+        Args:
+            path: 本地图片路径，支持 PNG / JPG / WebP / BMP / TIFF。
+
+        Returns:
+            含分类、尺寸、文字块、预处理步骤和耗时的字典。
+        """
+        from .backends.local_image import LocalImageBackend
+
+        try:
+            return LocalImageBackend().inspect(path)
         except BackendError as exc:
             return {"status": "failed", "reason": str(exc), "stage": exc.stage}
 
@@ -125,12 +148,12 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
     def reindex_document(
         path: str, *, title: str | None = None, backend: str = "local"
     ) -> dict[str, Any]:
-        """强制重新解析并索引一个 PDF。
+        """强制重新解析并索引一个 PDF 或文字图片。
 
         当解析后端或参数变更、需要刷新已有结果时使用。
 
         Args:
-            path: PDF 文件的本地路径。
+            path: PDF 或文字图片的本地路径。
             title: 可选的标题覆盖值。
             backend: 解析后端，`local` 为本地离线解析，`mineru_api` 为 MinerU 云 API。
 
@@ -229,6 +252,11 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
             "doc_id": doc_id,
             "title": doc["title"],
             "page_count": doc["page_count"],
+            "source_kind": doc.get("source_kind", "pdf"),
+            "page_sizes": doc.get("meta", {}).get("page_sizes"),
+            "blocks": [block.to_dict() for block in picked]
+            if doc.get("source_kind") == "image"
+            else None,
             "start_page": start_page,
             "end_page": end_page,
             "returned_chars": len(text),

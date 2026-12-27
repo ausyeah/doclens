@@ -271,3 +271,38 @@ def test_migrates_legacy_documents_table(tmp_path: Path) -> None:
         assert "superseded_by" in columns
         migrated.save(_doc())
         assert migrated.list_documents()[0]["status"] == "active"
+
+
+
+def test_image_bbox_and_confidence_roundtrip(store: Store, tmp_path: Path) -> None:
+    """图片块的 bbox 与置信度应完整保存并在检索时返回。"""
+    text = "Hello image evidence"
+    source = tmp_path / "shot.png"
+    source.write_bytes(b"fake-image")
+    doc = ParsedDocument(
+        doc_id="image-doc",
+        title="截图",
+        markdown=text,
+        blocks=[
+            Block(
+                text=text,
+                page=1,
+                char_start=0,
+                char_end=len(text),
+                bbox=[10.0, 20.0, 300.0, 60.0],
+                confidence=0.93,
+            )
+        ],
+        page_count=1,
+        meta={"source_kind": "image", "page_sizes": {"1": [1000, 500]}},
+    )
+    store.save(doc, source=str(source), fingerprint=Store.fingerprint(source))
+
+    block = store.get_blocks("image-doc")[0]
+    assert block.bbox == [10.0, 20.0, 300.0, 60.0]
+    assert block.confidence == 0.93
+    hit = store.search("Hello")[0]
+    assert hit["bbox"] == [10.0, 20.0, 300.0, 60.0]
+    assert hit["confidence"] == 0.93
+    assert hit["source_kind"] == "image"
+    assert store.list_documents()[0]["source_kind"] == "image"

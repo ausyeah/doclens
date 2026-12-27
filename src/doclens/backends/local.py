@@ -1,0 +1,27 @@
+# -*- coding: utf-8 -*-
+"""本地文档后端分发器。
+
+``local`` 保持原有的后端标识：PDF 走 PyMuPDF，图片走 RapidOCR。
+上层摄取、存储、检索和引用逻辑不需要区分具体文件类型。
+"""
+
+from __future__ import annotations
+
+from ..models import ParsedDocument
+from .local_image import LocalImageBackend, is_image_path
+from .local_pdf import LocalPdfBackend
+
+
+class LocalBackend:
+    """根据文件扩展名自动选择 PDF 或图片解析器。"""
+
+    name = "local"
+
+    def __init__(self) -> None:
+        self._pdf = LocalPdfBackend()
+        self._image = LocalImageBackend()
+
+    def parse(self, source: str, *, title: str | None = None) -> ParsedDocument:
+        if is_image_path(source):
+            return self._image.parse(source, title=title)
+        return self._pdf.parse(source, title=title)

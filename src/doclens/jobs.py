@@ -50,6 +50,7 @@ class JobManager:
         title: str | None = None,
         force: bool = False,
         backend: str = "local",
+        cleanup_if_skipped: bool = False,
     ) -> str:
         """提交一个摄入任务。
 
@@ -58,6 +59,7 @@ class JobManager:
             title: 可选的标题覆盖值。
             force: 是否忽略增量判定并强制重新解析。
             backend: 解析后端名称。
+            cleanup_if_skipped: 任务结果为 skipped 时删除输入文件；仅用于临时上传文件。
 
         Returns:
             任务标识。
@@ -71,6 +73,7 @@ class JobManager:
             "title": title,
             "force": force,
             "backend": backend,
+            "cleanup_if_skipped": cleanup_if_skipped,
         }
         with self._lock:
             if self._closed:
@@ -81,6 +84,7 @@ class JobManager:
                 "title": title,
                 "force": force,
                 "backend": backend,
+                "cleanup_if_skipped": cleanup_if_skipped,
                 "status": "queued",
                 "created_at": time.time(),
                 "started_at": None,
@@ -161,6 +165,12 @@ class JobManager:
                 job["finished_at"] = time.time()
                 job["error"] = f"{type(exc).__name__}: {exc}"
         else:
+            if request.get("cleanup_if_skipped") and result.get("status") == "skipped":
+                try:
+                    Path(request["path"]).unlink(missing_ok=True)
+                except OSError:
+                    # 清理失败不应改变摄取结果；索引层仍会按 skipped 处理。
+                    pass
             with self._lock:
                 job["status"] = "completed"
                 job["finished_at"] = time.time()

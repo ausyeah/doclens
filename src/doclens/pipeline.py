@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import Any
 
 from .backends.base import Backend, BackendError
-from .backends.local_pdf import LocalPdfBackend
+from .backends.local import LocalBackend
+from .backends.local_image import IMAGE_SUFFIXES, NonTextImageError
 from .models import ParsedDocument
 from .store import Store
 
@@ -34,7 +35,7 @@ def get_backend(name: str = "local") -> Backend:
         BackendError: 后端名不存在。
     """
     if name == "local":
-        return LocalPdfBackend()
+        return LocalBackend()
     if name == "mineru_api":
         from .backends.mineru_api import MineruApiBackend
 
@@ -60,7 +61,7 @@ class IngestPipeline:
             backend: 解析后端，默认本地离线解析。
         """
         self.store = store
-        self.backend = backend or LocalPdfBackend()
+        self.backend = backend or LocalBackend()
 
     def ingest_file(
         self,
@@ -104,7 +105,21 @@ class IngestPipeline:
             }
 
         started = time.perf_counter()
-        parsed = self.backend.parse(str(src), title=title)
+        try:
+            parsed = self.backend.parse(str(src), title=title)
+        except NonTextImageError as exc:
+            return {
+                "doc_id": doc_id,
+                "title": title or src.stem,
+                "status": "skipped",
+                "reason": str(exc),
+                "source_kind": "image",
+                "classification": exc.classification,
+                "page_count": 0,
+                "block_count": 0,
+                "elapsed": round(time.perf_counter() - started, 3),
+                "source": str(src.resolve()),
+            }
         elapsed = round(time.perf_counter() - started, 3)
 
         self.store.save(parsed, source=str(src.resolve()), fingerprint=fingerprint)
@@ -118,6 +133,7 @@ class IngestPipeline:
             "block_count": len(parsed.blocks),
             "heading_count": len(parsed.headings),
             "backend": parsed.backend,
+            "source_kind": parsed.meta.get("source_kind", "pdf"),
             "elapsed": elapsed,
             "source": str(src.resolve()),
         }
@@ -128,6 +144,7 @@ class IngestPipeline:
         *,
         force: bool = False,
         pattern: str = "*.pdf",
+        include_images: bool = False,
     ) -> list[dict[str, Any]]:
         """摄入一个目录下的所有匹配文件。
 
@@ -143,7 +160,16 @@ class IngestPipeline:
         if not root.is_dir():
             raise BackendError(f"不是目录: {root}", stage="scan")
         results: list[dict[str, Any]] = []
-        for item in sorted(root.rglob(pattern)):
+        if include_images:
+            candidates = [
+                item
+                for item in sorted(root.rglob("*"))
+                if item.is_file()
+                and (item.suffix.lower() == ".pdf" or item.suffix.lower() in IMAGE_SUFFIXES)
+            ]
+        else:
+            candidates = [item for item in sorted(root.rglob(pattern)) if item.is_file()]
+        for item in candidates:
             if item.is_file():
                 try:
                     results.append(self.ingest_file(item, force=force))

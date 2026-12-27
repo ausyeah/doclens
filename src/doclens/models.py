@@ -51,6 +51,10 @@ class Block:
     char_end: int = 0
     heading_path: list[str] = field(default_factory=list)
     kind: str = "text"
+    # 图片 OCR 块的原文区域，坐标相对于原图左上角，单位为像素。
+    bbox: list[float] | None = None
+    # OCR 识别置信度；PDF 文本块为 None。
+    confidence: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """转为可 JSON 序列化的字典。"""
@@ -61,6 +65,8 @@ class Block:
             "char_end": self.char_end,
             "heading_path": list(self.heading_path),
             "kind": self.kind,
+            "bbox": self.bbox,
+            "confidence": self.confidence,
         }
 
 

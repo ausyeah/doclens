@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark light">
-  <title>DocLens · PDF Evidence Workspace</title>
+  <title>DocLens · Document Evidence Workspace</title>
   <link rel="icon" href="/ui/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/ui/styles.css">
   <script src="/ui/app.js" defer></script>
@@ -12,26 +12,26 @@
 <body>
   <a class="skip-link" href="#chat-input">跳到输入框</a>
   <div class="app-shell" id="app-shell">
-    <aside class="sidebar" id="sidebar" aria-label="对话与文档">
+    <aside class="sidebar" id="sidebar" aria-label="检索与文档">
       <header class="brand">
         <img src="/ui/favicon.svg" alt="" width="28" height="28">
         <div class="brand-copy">
           <span class="brand-name">DocLens</span>
-          <span class="brand-tag">PDF evidence workspace</span>
+          <span class="brand-tag">Local document evidence search</span>
         </div>
-        <span class="version-pill">0.2</span>
+        <span class="version-pill">0.3</span>
       </header>
 
       <button class="new-chat" id="new-chat" type="button">
         <span class="new-chat-icon" aria-hidden="true">＋</span>
-        <span>新对话</span>
+        <span>新检索</span>
         <kbd>Ctrl K</kbd>
       </button>
 
       <div class="sidebar-scroll">
         <section class="side-section" aria-labelledby="conversations-title">
           <div class="section-heading">
-            <h2 id="conversations-title">最近对话</h2>
+            <h2 id="conversations-title">最近检索</h2>
             <button class="text-button" id="clear-history" type="button">清除</button>
           </div>
           <ul class="conversation-list" id="conversation-list"></ul>
@@ -40,7 +40,7 @@
         <section class="side-section" aria-labelledby="documents-title">
           <div class="section-heading">
             <h2 id="documents-title">文档库</h2>
-            <button class="text-button" id="upload-button" type="button">上传 PDF</button>
+            <button class="text-button" id="upload-button" type="button">上传</button>
           </div>
           <div class="document-list" id="document-list"></div>
         </section>
@@ -65,26 +65,26 @@
           <span class="menu-lines" aria-hidden="true"></span>
         </button>
         <div class="topbar-title">
-          <h1 id="chat-title">新对话</h1>
-          <p id="chat-subtitle">本地解析 · 可验证引用</p>
+          <h1 id="chat-title">新检索</h1>
+          <p id="chat-subtitle">本地索引 · 证据检索</p>
         </div>
         <div class="topbar-actions">
-          <span class="mode-badge"><span aria-hidden="true"></span>Evidence mode</span>
+          <span class="mode-badge"><span aria-hidden="true"></span>检索模式</span>
           <button class="secondary-button inspector-toggle" id="inspector-toggle" type="button" aria-controls="inspector" aria-expanded="false">
             检查器
           </button>
         </div>
       </header>
 
-      <section class="chat-scroll" id="chat-scroll" aria-label="对话内容" tabindex="-1">
+      <section class="chat-scroll" id="chat-scroll" aria-label="检索结果" tabindex="-1">
         <div class="empty-state" id="empty-state">
           <div class="empty-mark" aria-hidden="true">
             <span></span><span></span><span></span>
           </div>
-          <p class="eyebrow">DOCLENS / AGENT READY</p>
-          <h2>问你的文档，<br>把证据一起带回来。</h2>
-          <p class="empty-description">检索已索引 PDF，查看原文、页码、字符区间与引用自检结果。像和 Agent 对话一样，但每一步都能回到原文。</p>
-          <div class="suggestion-grid" aria-label="示例问题">
+          <p class="eyebrow">DOCLENS / EVIDENCE SEARCH</p>
+          <h2>检索你的文档，<br>把证据一起带回来。</h2>
+          <p class="empty-description">输入关键词或问题，DocLens 在本地索引中召回原文，并返回页码、字符区间、引用标识与确定性校验结果。这里不调用 LLM 生成回答。</p>
+          <div class="suggestion-grid" aria-label="示例检索">
             <button type="button" data-query="这篇论文的核心方法是什么？"><span>01</span>这篇论文的核心方法是什么？</button>
             <button type="button" data-query="有哪些实验证明了方法的有效性？"><span>02</span>有哪些实验证明了方法的有效性？</button>
             <button type="button" data-query="列出文中提到的局限性。"><span>03</span>列出文中提到的局限性。</button>
@@ -97,11 +97,11 @@
 
       <div class="composer-wrap">
         <form class="composer" id="composer" aria-labelledby="composer-label">
-          <label class="visually-hidden" id="composer-label" for="chat-input">输入你的问题</label>
-          <textarea id="chat-input" name="query" rows="1" maxlength="4000" enterkeyhint="send" placeholder="向已索引的 PDF 提问…" aria-describedby="composer-help"></textarea>
+          <label class="visually-hidden" id="composer-label" for="chat-input">输入检索词或问题</label>
+          <textarea id="chat-input" name="query" rows="1" maxlength="4000" enterkeyhint="search" placeholder="输入检索词或问题，查看原文证据…" aria-describedby="composer-help"></textarea>
           <div class="composer-toolbar">
             <div class="composer-left">
-              <button class="icon-button attach-button" id="attach-button" type="button" aria-label="上传 PDF" title="上传 PDF">
+              <button class="icon-button attach-button" id="attach-button" type="button" aria-label="上传 PDF 或图片" title="上传 PDF 或图片">
                 <span aria-hidden="true">↥</span>
               </button>
               <label class="scope-control" for="doc-scope">
@@ -112,12 +112,12 @@
               </label>
             </div>
             <div class="composer-right">
-              <span class="composer-hint" id="composer-help">Enter 发送 · Shift+Enter 换行</span>
-              <button class="send-button" id="send-button" type="submit">发送 <span aria-hidden="true">↑</span></button>
+              <span class="composer-hint" id="composer-help">Enter 检索 · Shift+Enter 换行</span>
+              <button class="send-button" id="send-button" type="submit">检索 <span aria-hidden="true">↑</span></button>
             </div>
           </div>
         </form>
-        <p class="disclaimer">DocLens 校验引用位置，不自动判断结论是否得到原文支持。</p>
+        <p class="disclaimer">DocLens 执行确定性检索与引用校验，不调用 LLM 生成回答，也不自动判断结论是否得到原文支持。</p>
       </div>
     </main>
 
@@ -140,19 +140,20 @@
       <header class="dialog-header">
         <div>
           <p class="eyebrow">ADD TO LIBRARY</p>
-          <h2 id="upload-title">上传 PDF</h2>
+          <h2 id="upload-title">上传 PDF 或图片</h2>
         </div>
         <button class="icon-button" id="close-upload" type="button" aria-label="关闭上传窗口">
           <span aria-hidden="true">×</span>
         </button>
       </header>
-      <p class="dialog-description">文件只进入这台机器上的 DocLens 索引，不会发送到外部服务。</p>
+      <p class="dialog-description">PDF 直接索引；图片会自动识别，只有文字图片进入文档库，非文字图片自动跳过。文件只进入这台机器。</p>
       <label class="file-drop" for="file-input">
-        <span class="file-drop-icon" aria-hidden="true">PDF</span>
-        <strong>选择一个 PDF 文件</strong>
+        <span class="file-drop-icon" aria-hidden="true">PDF / IMG</span>
+        <strong>选择 PDF 或文字图片</strong>
         <span>或把文件拖到这里</span>
       </label>
-      <input class="visually-hidden" type="file" id="file-input" name="file" accept="application/pdf,.pdf">
+      <input class="visually-hidden" type="file" id="file-input" name="file" accept="application/pdf,.pdf,image/png,image/jpeg,image/webp,image/bmp,image/tiff">
+      <div class="upload-preview" id="upload-preview" hidden></div>
       <div class="upload-meta" id="upload-meta"></div>
       <div class="dialog-actions">
         <button class="secondary-button" id="cancel-upload" type="button">取消</button>

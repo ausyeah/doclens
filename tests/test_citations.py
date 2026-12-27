@@ -352,3 +352,134 @@ def test_page_text_support_rejects_reversed_words() -> None:
         "kappa iota theta eta zeta epsilon delta gamma beta alpha",
     )
     assert passed is False
+
+
+
+def test_image_citation_uses_bbox_and_source_hash(store: Store, tmp_path: Path) -> None:
+    """图片引用通过源哈希、字符偏移和 bbox 校验，不依赖 PDF 页面文本。"""
+    source = tmp_path / "shot.png"
+    source.write_bytes(b"fake-image")
+    text = "Hello image evidence"
+    doc = ParsedDocument(
+        doc_id="image-doc",
+        title="截图",
+        markdown=text,
+        blocks=[
+            Block(
+                text=text,
+                page=1,
+                char_start=0,
+                char_end=len(text),
+                bbox=[10.0, 20.0, 300.0, 60.0],
+                confidence=0.93,
+            )
+        ],
+        page_count=1,
+        meta={
+            "source_kind": "image",
+            "page_sizes": {"1": [1000, 500]},
+            "ocr": {"engine": "rapidocr_onnxruntime", "classification": "text_image"},
+        },
+    )
+    store.save(doc, source=str(source), fingerprint=Store.fingerprint(source))
+
+    verifier = CitationVerifier(store)
+    receipt = verifier.verify(
+        doc.doc_id,
+        text,
+        page=1,
+        char_start=0,
+        char_end=len(text),
+    )
+
+    assert receipt["status"] == "verified"
+    assert receipt["checks"]["bbox_valid"] is True
+    assert receipt["checks"]["page_text_match"] is None
+    assert receipt["provenance"]["source_kind"] == "image"
+    assert receipt["bbox"] == [10.0, 20.0, 300.0, 60.0]
+
+    bundle = verifier.evidence_bundle("Hello", doc_ids=[doc.doc_id], top_k=1)
+    assert bundle["evidence"][0]["source_kind"] == "image"
+    assert bundle["evidence"][0]["bbox"] == [10.0, 20.0, 300.0, 60.0]
+
+
+def test_image_citation_warns_on_low_ocr_confidence(store: Store, tmp_path: Path) -> None:
+    """低置信度 OCR 引用应保留 warning，而不是伪装成完全可靠。"""
+    source = tmp_path / "blurry.png"
+    source.write_bytes(b"fake-image")
+    text = "blurry text"
+    doc = ParsedDocument(
+        doc_id="blurry-doc",
+        title="模糊截图",
+        markdown=text,
+        blocks=[
+            Block(
+                text=text,
+                page=1,
+                char_start=0,
+                char_end=len(text),
+                bbox=[10.0, 20.0, 300.0, 60.0],
+                confidence=0.42,
+            )
+        ],
+        page_count=1,
+        meta={
+            "source_kind": "image",
+            "page_sizes": {"1": [1000, 500]},
+            "ocr": {"engine": "rapidocr_onnxruntime", "classification": "uncertain"},
+        },
+    )
+    store.save(doc, source=str(source), fingerprint=Store.fingerprint(source))
+
+    receipt = CitationVerifier(store).verify(
+        doc.doc_id,
+        text,
+        page=1,
+        char_start=0,
+        char_end=len(text),
+    )
+
+    assert receipt["status"] == "warning"
+    assert "ocr_low_confidence" in receipt["warnings"]
+    assert "ocr_classification_uncertain" in receipt["warnings"]
+
+
+def test_image_citation_requires_ocr_provenance(store: Store, tmp_path: Path) -> None:
+    """图片引用缺少 OCR 引擎记录时必须判为不可验证。"""
+    source = tmp_path / "no-engine.png"
+    source.write_bytes(b"fake-image")
+    text = "image without engine metadata"
+    doc = ParsedDocument(
+        doc_id="no-engine-doc",
+        title="缺少来源信息",
+        markdown=text,
+        blocks=[
+            Block(
+                text=text,
+                page=1,
+                char_start=0,
+                char_end=len(text),
+                bbox=[10.0, 20.0, 300.0, 60.0],
+                confidence=0.93,
+            )
+        ],
+        page_count=1,
+        meta={
+            "source_kind": "image",
+            "page_sizes": {"1": [1000, 500]},
+            "ocr": {"classification": "text_image"},
+        },
+    )
+    store.save(doc, source=str(source), fingerprint=Store.fingerprint(source))
+
+    receipt = CitationVerifier(store).verify(
+        doc.doc_id,
+        text,
+        page=1,
+        char_start=0,
+        char_end=len(text),
+    )
+
+    assert receipt["status"] == "unverifiable"
+    assert receipt["checks"]["ocr_engine_recorded"] is False
+    assert "ocr_engine_missing" in receipt["warnings"]

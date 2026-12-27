@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """MCP 服务器工具的测试。
 
-通过 FastMCP 的内存客户端直接调用工具，验证 12 个工具的契约。
+通过 FastMCP 的内存客户端直接调用工具，验证 13 个工具的契约。
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ async def _call(server, tool: str, args: dict) -> object:
 
 
 async def test_tools_are_registered(server) -> None:
-    """12 个工具都注册上了。"""
+    """13 个工具都注册上了。"""
     from fastmcp import Client
 
     async with Client(server) as client:
@@ -42,6 +42,7 @@ async def test_tools_are_registered(server) -> None:
     names = {t.name for t in tools}
     expected = {
         "index_document",
+        "inspect_image",
         "list_documents",
         "reindex_document",
         "delete_document",
@@ -256,3 +257,34 @@ async def test_delete_document_tool(server, sample_pdf: Path) -> None:
     assert result["status"] == "deleted"
     assert await _call(server, "list_documents", {}) == []
     assert await _call(server, "search", {"query": "federated"}) == []
+
+
+
+async def test_inspect_image_tool(server, tmp_path: Path, monkeypatch) -> None:
+    """inspect_image 给非多模态模型提供自动 OCR 文本与 bbox。"""
+    from doclens.backends.local_image import LocalImageBackend
+
+    source = tmp_path / "shot.png"
+    source.write_bytes(b"fake-image")
+    monkeypatch.setattr(
+        LocalImageBackend,
+        "inspect",
+        lambda self, path: {
+            "source_kind": "image",
+            "classification": {"classification": "text_image", "should_index": True},
+            "blocks": [
+                {
+                    "text": "Hello image",
+                    "bbox": [1.0, 2.0, 30.0, 40.0],
+                    "confidence": 0.98,
+                }
+            ],
+        },
+    )
+
+    result = await _call(server, "inspect_image", {"path": str(source)})
+
+    assert result["classification"]["should_index"] is True
+    assert result["blocks"][0]["text"] == "Hello image"
+    assert result["blocks"][0]["bbox"] == [1.0, 2.0, 30.0, 40.0]
+    assert await _call(server, "list_documents", {}) == []

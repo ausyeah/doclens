@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "doclens"
-version = "0.2.0"
-description = "面向 Agent 的可验证 PDF 证据服务：结构化解析、增量索引、引用自检与证据包"
+version = "0.3.0"
+description = "面向 Agent 的可验证 PDF / 图片证据服务：OCR、结构化解析、增量索引、引用自检与证据包"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 authors = [{ name = "ausyeah" }]
-keywords = ["mcp", "pdf", "document", "agent", "retrieval", "mineru"]
+keywords = ["mcp", "pdf", "image", "ocr", "document", "agent", "retrieval", "mineru"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent",
@@ -26,6 +26,11 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
+]
+ocr = [
+    "opencv-python>=4.8",
+    "pillow>=10.0",
+    "rapidocr-onnxruntime>=1.4,<2",
 ]
 
 [project.scripts]

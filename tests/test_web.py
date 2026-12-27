@@ -18,6 +18,10 @@ def test_web_console_is_served(tmp_path) -> None:
     assert "DocLens" in response.text
     assert 'id="composer"' in response.text
     assert 'id="inspector"' in response.text
+    assert "image/png" in response.text
+    assert "上传 PDF 或图片" in response.text
+    assert "检索模式" in response.text
+    assert "不调用 LLM 生成回答" in response.text
 
 
 def test_web_assets_are_served(tmp_path) -> None:
@@ -30,6 +34,9 @@ def test_web_assets_are_served(tmp_path) -> None:
 
     assert script.status_code == 200
     assert "evidence_bundle" in script.text
+    assert "source_kind" in script.text
+    assert "image-evidence-highlight" in script.text
+    assert "deleteDocument" in script.text
     assert styles.status_code == 200
     assert ".app-shell" in styles.text
     assert missing.status_code == 404

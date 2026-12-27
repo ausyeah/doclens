@@ -13,6 +13,7 @@ REST 摄入默认进入后台任务队列，避免同步解析阻塞事件循环
 
 from __future__ import annotations
 
+import mimetypes
 import re
 import time
 import uuid
@@ -20,12 +21,13 @@ from pathlib import Path
 from typing import Any
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 
 from . import __version__
 from .citations import CitationVerifier
 from .jobs import JobManager
+from .backends.local_image import IMAGE_SUFFIXES, is_image_path
 from .pipeline import IngestPipeline
 from .store import Store
 
@@ -65,6 +67,36 @@ def _validate_pdf(path: Path, max_pages: int) -> int:
     if page_count > max_pages:
         raise ValueError(f"PDF 页数 {page_count} 超过上限 {max_pages}")
     return page_count
+
+
+def _validate_image(path: Path) -> tuple[int, int]:
+    """校验图片文件头、尺寸和像素上限，返回宽高。"""
+    if not is_image_path(path):
+        raise ValueError("不支持的图片格式")
+    try:
+        from PIL import Image
+    except ImportError as exc:  # pragma: no cover - 取决于可选依赖
+        raise RuntimeError("缺少 Pillow，无法校验图片") from exc
+    try:
+        with Image.open(path) as image:
+            image.verify()
+        with Image.open(path) as image:
+            width, height = image.size
+    except Exception as exc:
+        raise ValueError(f"图片解析失败: {exc}") from exc
+    if width < 16 or height < 16:
+        raise ValueError("图片尺寸过小")
+    if width > 10000 or height > 10000 or width * height > 40_000_000:
+        raise ValueError("图片尺寸超过安全上限")
+    return width, height
+
+
+def _validate_source(path: Path, max_pages: int) -> int:
+    """按文件类型校验 PDF 或图片，PDF 返回页数，图片返回 1。"""
+    if is_image_path(path):
+        _validate_image(path)
+        return 1
+    return _validate_pdf(path, max_pages)
 
 
 def _positive_int(value: Any, default: int, *, maximum: int | None = None) -> int:
@@ -203,10 +235,12 @@ def build_rest_routes(
             path = _resolve_allowed_path(raw_path, roots)
             if not path.is_file():
                 raise ValueError(f"文件不存在: {path}")
-            _validate_pdf(path, max_pages)
+            _validate_source(path, max_pages)
             backend = str(payload.get("backend") or "local")
             if backend not in {"local", "mineru_api"}:
                 raise ValueError("未知解析后端")
+            if is_image_path(path) and backend != "local":
+                raise ValueError("图片目前只支持 local OCR 后端")
             force = _strict_bool(payload.get("force", False), "force")
             title = _optional_text(payload.get("title"), "title")
             job_id = job_manager.submit(
@@ -223,7 +257,10 @@ def build_rest_routes(
         )
 
     async def upload(request: Request) -> JSONResponse:
-        """上传 PDF 并提交后台摄入任务。"""
+        """上传 PDF 或图片并提交后台摄入任务。
+
+        图片会在后台先进行自动文字门禁，非文字图片不会创建文档。
+        """
         try:
             form = await request.form()
         except Exception:
@@ -234,7 +271,10 @@ def build_rest_routes(
 
         original_name = Path(str(getattr(file, "filename", "upload.pdf"))).name
         safe_stem = _SAFE_NAME_RE.sub("_", Path(original_name).stem)[:80] or "upload"
-        target = upload_root / f"{uuid.uuid4().hex}_{safe_stem}.pdf"
+        suffix = Path(original_name).suffix.lower()
+        if suffix not in {".pdf", *IMAGE_SUFFIXES}:
+            return JSONResponse({"error": "只支持 PDF 或图片文件"}, status_code=400)
+        target = upload_root / f"{uuid.uuid4().hex}_{safe_stem}{suffix}"
         try:
             data = await file.read(max_upload_bytes + 1)
             if len(data) > max_upload_bytes:
@@ -243,13 +283,14 @@ def build_rest_routes(
                     status_code=413,
                 )
             target.write_bytes(data)
-            _validate_pdf(target, max_pages)
-            title = _optional_text(form.get("title"), "title")
+            _validate_source(target, max_pages)
+            title = _optional_text(form.get("title"), "title") or Path(original_name).stem
             job_id = job_manager.submit(
                 target,
                 title=title,
                 force=False,
                 backend="local",
+                cleanup_if_skipped=True,
             )
         except (ValueError, RuntimeError) as exc:
             target.unlink(missing_ok=True)
@@ -261,6 +302,20 @@ def build_rest_routes(
             {"job_id": job_id, "status": "queued", "file": target.name},
             status_code=202,
         )
+
+    async def document_source(request: Request) -> FileResponse | JSONResponse:
+        """返回当前活跃文档的源图片，用于 Web 端 bbox 高亮。"""
+        doc_id = request.path_params["doc_id"]
+        doc = store.get_document(doc_id)
+        if doc is None or doc["status"] != "active":
+            return JSONResponse({"error": "文档不存在"}, status_code=404)
+        if doc.get("source_kind") != "image":
+            return JSONResponse({"error": "该文档不是图片"}, status_code=400)
+        source = Path(doc["source"])
+        if not source.is_file():
+            return JSONResponse({"error": "源图片不可用"}, status_code=404)
+        media_type = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
+        return FileResponse(source, media_type=media_type)
 
     async def job_status(request: Request) -> JSONResponse:
         """查询单个后台任务。"""
@@ -423,6 +478,11 @@ def build_rest_routes(
                 "doc_id": doc_id,
                 "title": doc["title"],
                 "page_count": doc["page_count"],
+                "source_kind": doc.get("source_kind", "pdf"),
+                "page_sizes": doc.get("meta", {}).get("page_sizes"),
+                "blocks": [block.to_dict() for block in picked]
+                if doc.get("source_kind") == "image"
+                else None,
                 "start_page": start_page,
                 "end_page": end_page,
                 "truncated": truncated,
@@ -433,6 +493,7 @@ def build_rest_routes(
     return [
         Route("/health", health, methods=["GET"]),
         Route("/documents", documents, methods=["GET"]),
+        Route("/documents/{doc_id}/source", document_source, methods=["GET"]),
         Route("/documents/{doc_id}", delete_document, methods=["DELETE"]),
         Route("/search", search, methods=["POST"]),
         Route("/index", index, methods=["POST"]),

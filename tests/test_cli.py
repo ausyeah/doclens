@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from doclens import __version__
 from doclens.cli import main
 
 
@@ -133,6 +134,27 @@ def test_search_no_hit(tmp_path: Path, sample_pdf: Path, capsys) -> None:
     assert "没有命中" in capsys.readouterr().out
 
 
+def test_inspect_command_json(tmp_path: Path, monkeypatch, capsys) -> None:
+    """inspect 子命令输出自动图片识别结果。"""
+    from doclens.backends.local_image import LocalImageBackend
+
+    monkeypatch.setattr(
+        LocalImageBackend,
+        "inspect",
+        lambda self, path: {
+            "source_kind": "image",
+            "classification": {"classification": "text_image", "should_index": True},
+            "blocks": [],
+        },
+    )
+    source = tmp_path / "shot.png"
+    source.write_bytes(b"fake")
+
+    assert main(["inspect", str(source), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["classification"]["should_index"] is True
+
+
 def test_help_exits_cleanly(capsys) -> None:
     """--help 能正常输出。"""
     with pytest.raises(SystemExit) as exc:
@@ -146,7 +168,7 @@ def test_version_exits_cleanly(capsys) -> None:
     with pytest.raises(SystemExit) as exc:
         main(["--version"])
     assert exc.value.code == 0
-    assert "0.2.0" in capsys.readouterr().out
+    assert __version__ in capsys.readouterr().out
 
 
 def test_eval_command(tmp_path: Path, sample_pdf: Path, capsys) -> None:

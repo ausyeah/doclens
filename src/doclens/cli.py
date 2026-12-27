@@ -3,7 +3,8 @@
 
 子命令：
 
-- ``parse``   解析单个 PDF，输出 Markdown（不建索引）
+- ``parse``   解析单个 PDF 或文字图片，输出 Markdown（不建索引）
+- ``inspect`` 自动识别图片文字，不建索引
 - ``index``   解析并写入索引库
 - ``search``  检索索引库
 - ``locate``  定位一段原文
@@ -30,10 +31,10 @@ from .store import Store
 
 
 def _cmd_parse(args: argparse.Namespace) -> int:
-    """解析单个 PDF 并输出 Markdown。"""
-    from .backends.local_pdf import LocalPdfBackend
+    """解析单个 PDF 或文字图片并输出 Markdown。"""
+    from .backends.local import LocalBackend
 
-    backend = LocalPdfBackend()
+    backend = LocalBackend()
     parsed = backend.parse(args.pdf)
     if args.out:
         out = Path(args.out).expanduser()
@@ -52,7 +53,12 @@ def _cmd_index(args: argparse.Namespace) -> int:
     pipeline = IngestPipeline(store, backend)
     target = Path(args.path).expanduser()
     if target.is_dir():
-        results = pipeline.ingest_dir(target, force=args.force, pattern=args.pattern)
+        results = pipeline.ingest_dir(
+            target,
+            force=args.force,
+            pattern=args.pattern,
+            include_images=args.include_images,
+        )
     else:
         results = [pipeline.ingest_file(target, force=args.force)]
 
@@ -71,6 +77,25 @@ def _cmd_index(args: argparse.Namespace) -> int:
                 extra = f"  {r.get('reason', '')}"
             print(f"{mark} {r.get('title', '')}  [{status}]{extra}")
     return 0 if all(r.get("status") != "failed" for r in results) else 1
+
+
+def _cmd_inspect(args: argparse.Namespace) -> int:
+    """自动识别图片文字，不建索引。"""
+    from .backends.local_image import LocalImageBackend
+
+    result = LocalImageBackend().inspect(args.image)
+    gate = result["classification"]
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"{gate['classification']} · {gate['text_chars']} 字符 · "
+            f"{gate['line_count']} 行 · 置信度 {gate['mean_confidence']:.3f}"
+        )
+        print(gate["reason"])
+        for block in result["blocks"]:
+            print(f"- {block['text']}  bbox={block['bbox']}  conf={block['confidence']:.3f}")
+    return 0 if gate["should_index"] else 2
 
 
 def _cmd_search(args: argparse.Namespace) -> int:
@@ -251,7 +276,7 @@ def build_parser() -> argparse.ArgumentParser:
     """构建命令行解析器。"""
     parser = argparse.ArgumentParser(
         prog="doclens",
-        description="DocLens —— 面向 Agent 的可验证 PDF 证据服务",
+        description="DocLens —— 面向 Agent 的可验证 PDF / 图片证据服务",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
@@ -261,15 +286,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_parse = sub.add_parser("parse", help="解析单个 PDF，输出 Markdown")
-    p_parse.add_argument("pdf", help="PDF 路径")
+    p_parse = sub.add_parser("parse", help="解析单个 PDF 或文字图片，输出 Markdown")
+    p_parse.add_argument("pdf", help="PDF 或图片路径")
     p_parse.add_argument("--out", help="输出到文件（默认打印到 stdout）")
     p_parse.set_defaults(func=_cmd_parse)
 
+    p_inspect = sub.add_parser("inspect", help="自动识别图片文字，不建索引")
+    p_inspect.add_argument("image", help="图片路径")
+    p_inspect.add_argument("--json", action="store_true", help="以 JSON 输出")
+    p_inspect.set_defaults(func=_cmd_inspect)
+
     p_index = sub.add_parser("index", help="解析并写入索引库")
-    p_index.add_argument("path", help="PDF 文件或目录")
+    p_index.add_argument("path", help="PDF / 图片文件或目录")
     p_index.add_argument("--force", action="store_true", help="强制重新解析")
     p_index.add_argument("--pattern", default="*.pdf", help="目录模式下的文件名通配符")
+    p_index.add_argument(
+        "--include-images",
+        action="store_true",
+        help="目录摄入时同时扫描 PDF 与常见图片格式",
+    )
     p_index.add_argument(
         "--backend",
         choices=["local", "mineru_api"],

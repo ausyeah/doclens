@@ -329,3 +329,70 @@ def test_http_app_releases_database_on_shutdown(tmp_path: Path) -> None:
         pass
 
     db_path.unlink(missing_ok=True)
+
+
+
+def _patch_image_ocr(monkeypatch, items: list[dict]) -> None:
+    from doclens.backends.local_image import LocalImageBackend
+
+    monkeypatch.setattr("doclens.rest._validate_image", lambda path: (1000, 500))
+    monkeypatch.setattr(
+        LocalImageBackend,
+        "_load_and_preprocess",
+        lambda self, source: (object(), 1000, 500, 1.0, 1.0, ["clahe"]),
+    )
+    monkeypatch.setattr(LocalImageBackend, "_run_ocr", lambda self, image: items)
+
+
+def test_upload_text_image_and_highlight_source(client, tmp_path: Path, monkeypatch) -> None:
+    """文字图片上传后自动入库，并可读取原图用于 bbox 高亮。"""
+    _patch_image_ocr(
+        monkeypatch,
+        [
+            {
+                "text": "Hello DocLens image",
+                "bbox": [10.0, 20.0, 300.0, 60.0],
+                "confidence": 0.97,
+            },
+            {
+                "text": "第二行图片文字",
+                "bbox": [10.0, 80.0, 260.0, 120.0],
+                "confidence": 0.96,
+            },
+        ],
+    )
+    response = client.post(
+        "/upload",
+        files={"file": ("shot.png", b"fake-image", "image/png")},
+        data={"title": "截图证据"},
+    )
+    job = _wait_job(client, response)
+
+    assert job["status"] == "completed"
+    assert job["result"]["status"] == "indexed"
+    assert job["result"]["source_kind"] == "image"
+    docs = client.get("/documents").json()["documents"]
+    assert docs[0]["source_kind"] == "image"
+    hit = client.post("/search", json={"query": "DocLens"}).json()["results"][0]
+    assert hit["bbox"] == [10.0, 20.0, 300.0, 60.0]
+    assert hit["confidence"] == 0.97
+
+    source = client.get(f"/documents/{job['result']['doc_id']}/source")
+    assert source.status_code == 200
+    assert source.headers["content-type"].startswith("image/")
+
+
+def test_upload_non_text_image_is_auto_skipped(client, monkeypatch) -> None:
+    """非文字图片不会创建文档，也不需要用户确认。"""
+    _patch_image_ocr(monkeypatch, [])
+    response = client.post(
+        "/upload",
+        files={"file": ("photo.png", b"fake-image", "image/png")},
+    )
+    job = _wait_job(client, response)
+
+    assert job["status"] == "completed"
+    assert job["result"]["status"] == "skipped"
+    assert job["result"]["classification"] == "non_text"
+    assert client.get("/documents").json()["documents"] == []
+    assert not Path(job["path"]).exists()

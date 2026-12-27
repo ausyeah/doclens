@@ -314,6 +314,24 @@ class CitationVerifier:
             == primary["block"].text
         )
 
+        meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
+        source_kind = doc.get("source_kind") or meta.get("source_kind", "pdf")
+        primary_bbox = primary["block"].bbox if primary else None
+        primary_confidence = primary["block"].confidence if primary else None
+        bbox_valid: bool | None = None
+        if source_kind == "image" and primary:
+            page_sizes = meta.get("page_sizes") or {}
+            page_size = page_sizes.get(str(primary["page"]))
+            if primary_bbox and isinstance(page_size, list) and len(page_size) == 2:
+                x0, y0, x1, y1 = primary_bbox
+                width, height = float(page_size[0]), float(page_size[1])
+                bbox_valid = (
+                    0 <= x0 < x1 <= width
+                    and 0 <= y0 < y1 <= height
+                )
+            else:
+                bbox_valid = False
+
         warnings: list[str] = []
         if len(scoped_occurrences) > 1:
             warnings.append("multiple_occurrences")
@@ -323,6 +341,16 @@ class CitationVerifier:
             warnings.append("page_unknown")
         if doc["status"] != "active":
             warnings.append("document_inactive")
+        if source_kind == "image":
+            ocr_meta = meta.get("ocr") if isinstance(meta.get("ocr"), dict) else {}
+            if ocr_meta.get("classification") == "uncertain":
+                warnings.append("ocr_classification_uncertain")
+            if primary_confidence is not None and primary_confidence < 0.6:
+                warnings.append("ocr_low_confidence")
+            if not ocr_meta.get("engine"):
+                warnings.append("ocr_engine_missing")
+            if bbox_valid is False:
+                warnings.append("bbox_invalid")
 
         page_text_match: bool | None = None
         page_text_coverage: float | None = None
@@ -334,6 +362,9 @@ class CitationVerifier:
             if source_warning:
                 warnings.append(source_warning)
                 source_changed = source_warning == "source_changed_since_index"
+            elif source_kind == "image":
+                # 图片没有 PDF 文本层；引用通过源哈希、OCR 块与 bbox 校验。
+                pass
             elif primary["kind"] in {"table", "equation"}:
                 warnings.append("page_text_check_skipped_for_structured_block")
             elif resolved_page and page_in_range and source is not None and source_digest:
@@ -364,6 +395,15 @@ class CitationVerifier:
             "heading_valid": heading_valid,
             "block_offset_valid": block_offset_valid,
         }
+        if source_kind == "image":
+            ocr_meta = meta.get("ocr") if isinstance(meta.get("ocr"), dict) else {}
+            checks.update(
+                {
+                    "bbox_valid": bbox_valid,
+                    "ocr_confidence": primary_confidence,
+                    "ocr_engine_recorded": bool(ocr_meta.get("engine")),
+                }
+            )
 
         fatal = False
         if doc["status"] != "active":
@@ -384,6 +424,10 @@ class CitationVerifier:
             fatal = True
         if source_changed:
             fatal = True
+        if source_kind == "image" and bbox_valid is False:
+            fatal = True
+        if source_kind == "image" and not checks["ocr_engine_recorded"]:
+            fatal = True
 
         if fatal:
             status = "unverifiable"
@@ -392,7 +436,6 @@ class CitationVerifier:
         else:
             status = "verified"
 
-        meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
         return {
             "citation_id": _citation_id(
                 doc_id, doc.get("sha256"), resolved_start, resolved_end, quote
@@ -405,6 +448,9 @@ class CitationVerifier:
             "char_end": resolved_end,
             "heading_path": resolved_heading,
             "kind": resolved_kind,
+            "bbox": primary_bbox,
+            "confidence": primary_confidence,
+            "source_kind": source_kind,
             "status": status,
             "checks": checks,
             "warnings": warnings,
@@ -414,10 +460,13 @@ class CitationVerifier:
             "all_occurrence_count": len(all_occurrences),
             "provenance": {
                 "backend": doc["backend"],
+                "source_kind": source_kind,
                 "source": doc["source"],
                 "content_sha256": doc.get("sha256"),
                 "indexed_at": doc.get("indexed_at"),
                 "page_mapping": meta.get("page_mapping"),
+                "page_sizes": meta.get("page_sizes"),
+                "ocr": meta.get("ocr"),
             },
         }
 
@@ -536,6 +585,9 @@ class CitationVerifier:
                     "heading_path": hit["heading_path"],
                     "kind": hit["kind"],
                     "text": hit["text"],
+                    "bbox": hit.get("bbox"),
+                    "confidence": hit.get("confidence"),
+                    "source_kind": hit.get("source_kind"),
                     "score": hit["score"],
                     "context_before": context_before,
                     "context_after": context_after,

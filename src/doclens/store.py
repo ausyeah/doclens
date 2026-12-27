@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS documents (
     title        TEXT NOT NULL,
     source       TEXT,
     backend      TEXT NOT NULL DEFAULT 'local',
+    source_kind  TEXT NOT NULL DEFAULT 'pdf',
     page_count   INTEGER NOT NULL DEFAULT 0,
     sha256       TEXT,
     size         INTEGER NOT NULL DEFAULT 0,
@@ -61,7 +62,9 @@ CREATE TABLE IF NOT EXISTS blocks (
     char_end     INTEGER NOT NULL DEFAULT 0,
     heading_path TEXT NOT NULL DEFAULT '[]',
     kind         TEXT NOT NULL DEFAULT 'text',
-    text         TEXT NOT NULL
+    text         TEXT NOT NULL,
+    bbox_json    TEXT,
+    confidence   REAL
 );
 
 CREATE INDEX IF NOT EXISTS idx_blocks_doc ON blocks(doc_id, ordinal);
@@ -195,6 +198,7 @@ class Store:
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_SCHEMA)
         self._migrate_documents()
+        self._migrate_blocks()
         self._conn.commit()
 
     def _migrate_documents(self) -> None:
@@ -210,6 +214,20 @@ class Store:
             self._conn.execute(
                 "ALTER TABLE documents ADD COLUMN superseded_by TEXT"
             )
+        if "source_kind" not in columns:
+            self._conn.execute(
+                "ALTER TABLE documents ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'pdf'"
+            )
+
+    def _migrate_blocks(self) -> None:
+        """为旧版数据库补上图片 OCR 块的坐标与置信度。"""
+        columns = {
+            row[1] for row in self._conn.execute("PRAGMA table_info(blocks)").fetchall()
+        }
+        if "bbox_json" not in columns:
+            self._conn.execute("ALTER TABLE blocks ADD COLUMN bbox_json TEXT")
+        if "confidence" not in columns:
+            self._conn.execute("ALTER TABLE blocks ADD COLUMN confidence REAL")
 
     @_synchronized
     def close(self) -> None:
@@ -329,15 +347,16 @@ class Store:
             self._conn.execute(
                 """
                 INSERT OR REPLACE INTO documents
-                    (doc_id, title, source, backend, page_count, sha256, size, mtime,
+                    (doc_id, title, source, backend, source_kind, page_count, sha256, size, mtime,
                      markdown, meta_json, indexed_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     doc.doc_id,
                     doc.title,
                     source or "",
                     doc.backend,
+                    doc.meta.get("source_kind", "pdf"),
                     doc.page_count,
                     fp.get("sha256"),
                     int(fp.get("size", 0)),
@@ -350,8 +369,9 @@ class Store:
             self._conn.executemany(
                 """
                 INSERT INTO blocks
-                    (doc_id, ordinal, page, char_start, char_end, heading_path, kind, text)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (doc_id, ordinal, page, char_start, char_end, heading_path, kind, text,
+                     bbox_json, confidence)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -363,6 +383,8 @@ class Store:
                         json.dumps(b.heading_path, ensure_ascii=False),
                         b.kind,
                         b.text,
+                        json.dumps(b.bbox, ensure_ascii=False) if b.bbox is not None else None,
+                        b.confidence,
                     )
                     for i, b in enumerate(doc.blocks)
                 ],
@@ -405,7 +427,7 @@ class Store:
         where = "" if include_inactive else "WHERE d.status = 'active'"
         cur = self._conn.execute(
             f"""
-            SELECT d.doc_id, d.title, d.backend, d.page_count, d.indexed_at, d.source,
+            SELECT d.doc_id, d.title, d.backend, d.source_kind, d.page_count, d.indexed_at, d.source,
                    d.status, d.superseded_by,
                    (SELECT COUNT(*) FROM blocks b WHERE b.doc_id = d.doc_id) AS block_count,
                    (SELECT COUNT(*) FROM headings h WHERE h.doc_id = d.doc_id) AS heading_count
@@ -440,6 +462,8 @@ class Store:
                 char_end=r["char_end"],
                 heading_path=json.loads(r["heading_path"] or "[]"),
                 kind=r["kind"],
+                bbox=json.loads(r["bbox_json"]) if r["bbox_json"] else None,
+                confidence=r["confidence"],
             )
             for r in cur.fetchall()
         ]
@@ -524,9 +548,9 @@ class Store:
 
         sql = f"""
             SELECT b.block_id, b.doc_id, b.page, b.char_start, b.char_end,
-                   b.heading_path, b.kind, b.text,
+                   b.heading_path, b.kind, b.text, b.bbox_json, b.confidence,
                    bm25(blocks_fts) AS score,
-                   d.title AS title
+                   d.title AS title, d.source_kind
             FROM blocks_fts
             JOIN blocks b ON b.block_id = blocks_fts.rowid
             JOIN documents d ON d.doc_id = b.doc_id
@@ -549,6 +573,9 @@ class Store:
                     "heading_path": json.loads(r["heading_path"] or "[]"),
                     "kind": r["kind"],
                     "text": r["text"],
+                    "bbox": json.loads(r["bbox_json"]) if r["bbox_json"] else None,
+                    "confidence": r["confidence"],
+                    "source_kind": r["source_kind"],
                     "score": round(-float(r["score"]), 4),
                 }
             )
@@ -586,6 +613,9 @@ class Store:
                     "heading_path": list(b.heading_path),
                     "kind": b.kind,
                     "text": b.text,
+                    "bbox": b.bbox,
+                    "confidence": b.confidence,
+                    "source_kind": doc.get("source_kind", "pdf"),
                     "offset_in_block": idx,
                     "snippet": b.text[max(0, idx - 60) : idx + len(needle) + 60],
                 }

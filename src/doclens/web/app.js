@@ -15,6 +15,7 @@ const state = {
   sending: false,
   health: null,
   theme: localStorage.getItem(THEME_KEY) || "dark",
+  uploadPreviewUrl: null,
 };
 
 let toastTimer = null;
@@ -65,7 +66,7 @@ function makeId(prefix = "id") {
 function createConversation() {
   return {
     id: makeId("chat"),
-    title: "新对话",
+    title: "新检索",
     createdAt: Date.now(),
     updatedAt: Date.now(),
     messages: [],
@@ -111,13 +112,13 @@ function deleteConversation(id) {
 }
 
 function clearHistory() {
-  if (!window.confirm("清除本机浏览器保存的全部对话？文档索引不会受影响。")) return;
+  if (!window.confirm("清除本机浏览器保存的全部检索历史？文档索引不会受影响。")) return;
   state.conversations = [createConversation()];
   state.activeConversationId = state.conversations[0].id;
   closeInspector();
   saveConversations();
   renderAll();
-  showToast("对话历史已清除");
+  showToast("检索历史已清除");
 }
 
 function formatTime(timestamp) {
@@ -135,9 +136,9 @@ function renderConversations() {
   list.replaceChildren();
   for (const conversation of state.conversations) {
     const item = el("li", "conversation-item");
-    const button = el("button", "conversation-button", conversation.title || "新对话");
+    const button = el("button", "conversation-button", conversation.title || "新检索");
     button.type = "button";
-    button.title = conversation.title || "新对话";
+    button.title = conversation.title || "新检索";
     if (conversation.id === state.activeConversationId) button.setAttribute("aria-current", "page");
     button.addEventListener("click", () => {
       state.activeConversationId = conversation.id;
@@ -147,7 +148,7 @@ function renderConversations() {
     });
     const remove = el("button", "conversation-delete", "×");
     remove.type = "button";
-    remove.setAttribute("aria-label", `删除对话：${conversation.title || "新对话"}`);
+    remove.setAttribute("aria-label", `删除检索记录：${conversation.title || "新检索"}`);
     remove.addEventListener("click", (event) => {
       event.stopPropagation();
       deleteConversation(conversation.id);
@@ -161,18 +162,19 @@ function renderDocuments() {
   const list = $("#document-list");
   list.replaceChildren();
   if (!state.documents.length) {
-    list.append(el("div", "empty-library", "还没有索引文档。上传 PDF，或先运行 doclens index。"));
+    list.append(el("div", "empty-library", "还没有索引文档。上传 PDF 或文字图片，或先运行 doclens index。"));
     return;
   }
   for (const doc of state.documents) {
+    const row = el("div", "document-item");
     const button = el("button", "document-button");
     button.type = "button";
     button.setAttribute("aria-pressed", String($("#doc-scope").value === doc.doc_id));
-    const file = el("span", "file-icon", "PDF");
+    const file = el("span", "file-icon", doc.source_kind === "image" ? "IMG" : "PDF");
     file.setAttribute("aria-hidden", "true");
     const copy = el("span", "document-copy");
     copy.append(el("span", "document-title", doc.title || doc.doc_id));
-    copy.append(el("span", "document-meta", `${doc.page_count || 0} 页 · ${doc.block_count || 0} 块 · ${doc.backend || "local"}`));
+    copy.append(el("span", "document-meta", `${doc.page_count || 0} 页 · ${doc.block_count || 0} 块 · ${doc.source_kind === "image" ? "OCR" : doc.backend || "local"}`));
     const count = el("span", "document-count", String(doc.block_count || 0).padStart(2, "0"));
     button.append(file, copy, count);
     button.addEventListener("click", () => {
@@ -180,7 +182,27 @@ function renderDocuments() {
       renderDocuments();
       showToast(`检索范围：${doc.title || doc.doc_id}`);
     });
-    list.append(button);
+    const remove = el("button", "document-delete", "×");
+    remove.type = "button";
+    remove.setAttribute("aria-label", `删除文档：${doc.title || doc.doc_id}`);
+    remove.addEventListener("click", (event) => {
+      event.stopPropagation();
+      deleteDocument(doc);
+    });
+    row.append(button, remove);
+    list.append(row);
+  }
+}
+
+async function deleteDocument(doc) {
+  if (!window.confirm(`删除文档“${doc.title || doc.doc_id}”？索引和引用记录将移除，源文件不会删除。`)) return;
+  try {
+    await api(`/documents/${encodeURIComponent(doc.doc_id)}`, { method: "DELETE" });
+    if ($("#doc-scope").value === doc.doc_id) $("#doc-scope").value = "";
+    await Promise.all([refreshDocuments(), refreshHealth()]);
+    showToast(`已删除：${doc.title || doc.doc_id}`);
+  } catch (error) {
+    showToast(error.message || "删除失败");
   }
 }
 
@@ -196,13 +218,13 @@ function renderScope() {
 
 function renderHeader() {
   const conversation = activeConversation();
-  $("#chat-title").textContent = conversation?.title || "新对话";
+  $("#chat-title").textContent = conversation?.title || "新检索";
   $("#chat-subtitle").textContent = state.documents.length
-    ? `${state.documents.length} 篇文档 · 本地索引 · 可验证引用`
-    : "本地解析 · 可验证引用";
+    ? `${state.documents.length} 篇文档 · 本地索引 · 证据检索`
+    : "本地索引 · 证据检索";
   $("#empty-note").textContent = state.documents.length
-    ? `已索引 ${state.documents.length} 篇文档，选择一个示例问题开始。`
-    : "文档库为空。点左下角“上传 PDF”，或先运行 doclens index。";
+    ? `已索引 ${state.documents.length} 篇文档，选择一个示例检索开始。`
+    : "文档库为空。点左下角“上传”，或先运行 doclens index。";
 }
 
 function statusBadge(status) {
@@ -230,7 +252,7 @@ function renderEvidenceCard(evidence) {
   header.append(
     statusBadge(evidence.verification?.status),
     el("span", "evidence-title", evidence.title || evidence.doc_id),
-    el("span", "evidence-page", evidence.page > 0 ? `p.${evidence.page}` : "page unknown"),
+    el("span", "evidence-page", evidence.source_kind === "image" ? `图片 · p.${evidence.page || 1}` : evidence.page > 0 ? `p.${evidence.page}` : "page unknown"),
   );
   const quote = el("blockquote", "evidence-quote", evidence.text || "");
   const heading = el("div", "evidence-heading", (evidence.heading_path || []).join(" / ") || "无章节路径");
@@ -310,7 +332,7 @@ function addMessage(role, content, extra = {}) {
   };
   conversation.messages.push(message);
   conversation.updatedAt = Date.now();
-  if (role === "user" && (conversation.title === "新对话" || !conversation.title)) {
+  if (role === "user" && (conversation.title === "新检索" || conversation.title === "新对话" || !conversation.title)) {
     conversation.title = content.slice(0, 30) + (content.length > 30 ? "…" : "");
   }
   saveConversations();
@@ -371,7 +393,7 @@ async function sendMessage(rawQuery) {
   const query = String(rawQuery || "").trim();
   if (!query || state.sending) return;
   const conversation = ensureConversation();
-  if (conversation.title === "新对话" || !conversation.title) {
+  if (conversation.title === "新检索" || conversation.title === "新对话" || !conversation.title) {
     conversation.title = query.slice(0, 30) + (query.length > 30 ? "…" : "");
   }
   addMessage("user", query);
@@ -488,8 +510,11 @@ async function pollJob(jobId) {
 
 async function uploadFile(file) {
   if (!file) return;
-  if (!file.name.toLowerCase().endsWith(".pdf")) {
-    showToast("请选择 PDF 文件");
+  const name = file.name.toLowerCase();
+  const isPdf = name.endsWith(".pdf");
+  const isImage = /\.(png|jpe?g|webp|bmp|tiff?)$/.test(name);
+  if (!isPdf && !isImage) {
+    showToast("请选择 PDF 或图片文件");
     return;
   }
   const form = new FormData();
@@ -498,6 +523,11 @@ async function uploadFile(file) {
   try {
     const uploaded = await api("/upload", { method: "POST", body: form, timeout: 60000 });
     const job = await pollJob(uploaded.job_id);
+    if (job.result?.status === "skipped") {
+      showToast(job.result.reason || "该图片未检测到足够文字，已跳过");
+      announce("图片未进入索引");
+      return;
+    }
     await refreshDocuments();
     await refreshHealth();
     const docId = job.result?.doc_id;
@@ -506,7 +536,7 @@ async function uploadFile(file) {
       renderDocuments();
     }
     showToast(`已索引：${job.result?.title || file.name}`);
-    announce("PDF 上传并索引完成");
+    announce(`${isImage ? "图片" : "PDF"} 上传并索引完成`);
   } catch (error) {
     showToast(error.message || "上传失败");
     announce("上传失败");
@@ -516,6 +546,7 @@ async function uploadFile(file) {
 function openUploadDialog() {
   $("#upload-form").reset();
   $("#upload-meta").textContent = "";
+  resetUploadPreview();
   $("#upload-dialog").showModal();
 }
 
@@ -523,9 +554,29 @@ function closeUploadDialog() {
   $("#upload-dialog").close();
 }
 
+function resetUploadPreview() {
+  const preview = $("#upload-preview");
+  preview.replaceChildren();
+  preview.hidden = true;
+  if (state.uploadPreviewUrl) {
+    URL.revokeObjectURL(state.uploadPreviewUrl);
+    state.uploadPreviewUrl = null;
+  }
+}
+
 function setSelectedFile(file) {
   if (!file) return;
-  $("#upload-meta").textContent = `${file.name} · ${(file.size / 1024 / 1024).toFixed(2)} MB`;
+  resetUploadPreview();
+  const isImage = /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(file.name);
+  $("#upload-meta").textContent = `${file.name} · ${(file.size / 1024 / 1024).toFixed(2)} MB${isImage ? " · 上传后自动识别文字" : ""}`;
+  if (isImage) {
+    state.uploadPreviewUrl = URL.createObjectURL(file);
+    const image = el("img", "upload-preview-image");
+    image.src = state.uploadPreviewUrl;
+    image.alt = "待上传图片预览";
+    $("#upload-preview").append(image);
+    $("#upload-preview").hidden = false;
+  }
 }
 
 function openInspector(evidence) {
@@ -552,9 +603,12 @@ const CHECK_LABELS = {
   page_in_range: "页码在文档范围内",
   page_matches_index: "页码与索引一致",
   page_unique: "页码唯一",
-  page_text_match: "源 PDF 页面文本支持",
+  page_text_match: "源页面文本支持",
   heading_valid: "章节路径正确",
   block_offset_valid: "块边界与 Markdown 一致",
+  bbox_valid: "图片区域在原图范围内",
+  ocr_confidence: "OCR 识别置信度",
+  ocr_engine_recorded: "已记录 OCR 引擎",
 };
 
 function checkResult(value) {
@@ -569,7 +623,7 @@ function renderInspector() {
   const evidence = state.selectedEvidence;
   if (!evidence) {
     const empty = el("div", "inspector-empty");
-    empty.append(el("strong", "", "选择一条证据"), el("span", "", "点击对话中的“检查”，查看引用校验、来源和原文上下文。"));
+    empty.append(el("strong", "", "选择一条证据"), el("span", "", "点击证据卡片中的“检查”，查看引用校验、来源和原文上下文。"));
     container.append(empty);
     return;
   }
@@ -582,6 +636,24 @@ function renderInspector() {
   quoteSection.append(el("blockquote", "inspector-quote", evidence.text || ""));
   container.append(quoteSection);
 
+  if (evidence.source_kind === "image" && evidence.bbox?.length === 4) {
+    const pageSize = evidence.provenance?.page_sizes?.[String(evidence.page || 1)];
+    if (pageSize?.length === 2) {
+      const visual = el("div", "image-evidence");
+      const image = el("img", "image-evidence-source");
+      image.src = `/documents/${encodeURIComponent(evidence.doc_id)}/source`;
+      image.alt = `${evidence.title || "图片"} 原文区域`;
+      const highlight = el("span", "image-evidence-highlight");
+      const [x0, y0, x1, y1] = evidence.bbox;
+      highlight.style.left = `${x0 / pageSize[0] * 100}%`;
+      highlight.style.top = `${y0 / pageSize[1] * 100}%`;
+      highlight.style.width = `${(x1 - x0) / pageSize[0] * 100}%`;
+      highlight.style.height = `${(y1 - y0) / pageSize[1] * 100}%`;
+      visual.append(image, highlight);
+      container.append(visual);
+    }
+  }
+
   const metaSection = el("section", "inspector-section");
   metaSection.append(el("h3", "", "定位信息"));
   const meta = el("dl", "meta-grid");
@@ -589,6 +661,8 @@ function renderInspector() {
     ["文档", evidence.title || evidence.doc_id],
     ["页码", evidence.page > 0 ? `第 ${evidence.page} 页` : "未知"],
     ["字符区间", `${evidence.char_start}–${evidence.char_end}`],
+    ["图片区域", evidence.bbox ? evidence.bbox.map((value) => Math.round(value)).join(", ") : "—"],
+    ["OCR 置信度", evidence.confidence == null ? "—" : Number(evidence.confidence).toFixed(4)],
     ["章节", (evidence.heading_path || []).join(" / ") || "—"],
     ["类型", evidence.kind || "text"],
     ["相关度", Number(evidence.score || 0).toFixed(4)],
@@ -624,7 +698,9 @@ function renderInspector() {
   sourceSection.append(el("h3", "", "来源信息"));
   const sourceMeta = el("dl", "meta-grid");
   for (const [key, value] of [
+    ["素材类型", evidence.source_kind === "image" ? "图片 / OCR" : "PDF"],
     ["后端", provenance.backend || evidence.doc_id],
+    ["OCR 引擎", provenance.ocr?.engine || "—"],
     ["源文件", provenance.source || "—"],
     ["内容哈希", provenance.content_sha256 || "—"],
     ["索引时间", provenance.indexed_at ? new Date(provenance.indexed_at * 1000).toLocaleString("zh-CN") : "—"],
@@ -655,7 +731,10 @@ function renderInspector() {
 }
 
 async function copyCitation(evidence) {
-  const text = `${evidence.title || evidence.doc_id}${evidence.page > 0 ? ` (p.${evidence.page})` : ""} [${evidence.citation_id}]\n${evidence.text || ""}`;
+  const imageLocation = evidence.source_kind === "image" && evidence.bbox?.length === 4
+    ? `\n[bbox: ${evidence.bbox.map((value) => Math.round(value)).join(", ")}; OCR confidence: ${Number(evidence.confidence || 0).toFixed(4)}]`
+    : "";
+  const text = `${evidence.title || evidence.doc_id}${evidence.page > 0 ? ` (p.${evidence.page})` : ""} [${evidence.citation_id}]\n${evidence.text || ""}${imageLocation}`;
   try {
     await navigator.clipboard.writeText(text);
     showToast("引用已复制");
@@ -722,7 +801,7 @@ async function readEvidenceSource(evidence, button) {
     const pre = el("pre");
     pre.tabIndex = 0;
     pre.setAttribute("role", "region");
-    pre.setAttribute("aria-label", "源 PDF 页面文本");
+    pre.setAttribute("aria-label", evidence.source_kind === "image" ? "图片 OCR 文本" : "源 PDF 页面文本");
     const quote = evidence.text || "";
     const index = quote ? result.text.indexOf(quote) : -1;
     if (index >= 0) {
@@ -818,7 +897,7 @@ function bindEvents() {
     event.preventDefault();
     const file = $("#file-input").files[0];
     if (!file) {
-      showToast("请先选择 PDF 文件");
+      showToast("请先选择 PDF 或图片文件");
       return;
     }
     closeUploadDialog();

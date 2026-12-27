@@ -152,3 +152,35 @@ def test_ingested_document_is_searchable(store: Store, sample_pdf: Path) -> None
     hits = store.search("federated")
     assert len(hits) >= 1
     assert hits[0]["page"] == 1
+
+
+
+def test_ingest_image_auto_skips_non_text(store: Store, tmp_path: Path, monkeypatch) -> None:
+    """非文字图片自动跳过，不创建文档。"""
+    from doclens.backends.local_image import LocalImageBackend
+
+    source = tmp_path / "photo.png"
+    source.write_bytes(b"fake-image")
+    monkeypatch.setattr(
+        LocalImageBackend,
+        "inspect",
+        lambda self, path, title=None: {
+            "source_kind": "image",
+            "title": title or "photo",
+            "width": 1000,
+            "height": 500,
+            "classification": {
+                "classification": "non_text",
+                "should_index": False,
+                "reason": "未检测到足够文字，已自动跳过",
+            },
+            "blocks": [],
+            "preprocessing": [],
+        },
+    )
+
+    result = IngestPipeline(store).ingest_file(source)
+
+    assert result["status"] == "skipped"
+    assert result["classification"] == "non_text"
+    assert store.list_documents() == []

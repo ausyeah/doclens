@@ -18,8 +18,8 @@
     </filter>
   </defs>
   <rect width="1280" height="560" rx="24" fill="url(#bg)"/>
-  <text x="48" y="52" fill="#f8fafc" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="24" font-weight="700">DocLens · Verifiable PDF Evidence Pipeline</text>
-  <text x="48" y="80" fill="#94a3b8" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="14">From source PDF to agent-ready evidence with page, offset, provenance, and deterministic checks.</text>
+  <text x="48" y="52" fill="#f8fafc" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="24" font-weight="700">DocLens · Verifiable Document Evidence Pipeline</text>
+  <text x="48" y="80" fill="#94a3b8" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="14">From PDF or image to agent-ready evidence with page / bbox, offset, provenance, and deterministic checks.</text>
 
   <g font-family="Inter,Segoe UI,Arial,sans-serif" text-anchor="middle">
     <text x="170" y="126" fill="#93c5fd" font-size="12" font-weight="700" letter-spacing="2">CLIENTS</text>
@@ -57,7 +57,7 @@
 
     <rect x="728" y="196" width="176" height="70" rx="12" fill="#0f172a" stroke="#475569"/>
     <text x="816" y="224" fill="#f8fafc" font-size="14" font-weight="650">Verify</text>
-    <text x="816" y="246" fill="#94a3b8" font-size="11">offset · page · version</text>
+    <text x="816" y="246" fill="#94a3b8" font-size="11">offset · page / bbox · version</text>
 
     <rect x="376" y="286" width="244" height="56" rx="12" fill="#0f172a" stroke="#475569"/>
     <text x="498" y="310" fill="#e2e8f0" font-size="13" font-weight="650">Unified ParsedDocument</text>
@@ -73,22 +73,25 @@
     <rect x="984" y="146" width="248" height="220" rx="20" fill="#111c33" stroke="#334155" filter="url(#shadow)"/>
     <text x="1108" y="176" fill="#dbeafe" font-size="16" font-weight="700">Evidence Bundle</text>
     <text x="1108" y="208" fill="#e2e8f0" font-size="13">original quote</text>
-    <text x="1108" y="232" fill="#e2e8f0" font-size="13">page + char range</text>
+    <text x="1108" y="232" fill="#e2e8f0" font-size="13">page / bbox + char range</text>
     <text x="1108" y="256" fill="#e2e8f0" font-size="13">heading path</text>
     <text x="1108" y="280" fill="#e2e8f0" font-size="13">citation_id</text>
     <text x="1108" y="304" fill="#e2e8f0" font-size="13">verification status</text>
     <text x="1108" y="328" fill="#e2e8f0" font-size="13">source provenance</text>
     <text x="1108" y="350" fill="#94a3b8" font-size="11">verified · warning · unverifiable</text>
 
-    <rect x="48" y="420" width="504" height="92" rx="16" fill="#111c33" stroke="#334155"/>
-    <text x="64" y="443" fill="#93c5fd" font-size="11" font-weight="700" letter-spacing="1.6" text-anchor="start">PARSE BACKENDS</text>
-    <rect x="64" y="454" width="220" height="44" rx="10" fill="#0f172a" stroke="#475569"/>
-    <text x="174" y="473" fill="#f8fafc" font-size="13" font-weight="650">PyMuPDF</text>
-    <text x="174" y="489" fill="#94a3b8" font-size="10">local · offline · default</text>
-    <rect x="300" y="454" width="236" height="44" rx="10" fill="#0f172a" stroke="#475569"/>
-    <text x="418" y="473" fill="#f8fafc" font-size="13" font-weight="650">MinerU API</text>
-    <text x="418" y="489" fill="#94a3b8" font-size="10">optional · high fidelity</text>
-    <path d="M300 420 V392 H456 V366" stroke="#60a5fa" stroke-width="2" marker-end="url(#arrow)"/>
+    <rect x="48" y="420" width="560" height="92" rx="16" fill="#111c33" stroke="#334155"/>
+    <text x="64" y="443" fill="#93c5fd" font-size="11" font-weight="700" letter-spacing="1.6" text-anchor="start">PARSE / OCR BACKENDS</text>
+    <rect x="64" y="454" width="160" height="44" rx="10" fill="#0f172a" stroke="#475569"/>
+    <text x="144" y="473" fill="#f8fafc" font-size="13" font-weight="650">PyMuPDF</text>
+    <text x="144" y="489" fill="#94a3b8" font-size="10">PDF · offline</text>
+    <rect x="232" y="454" width="160" height="44" rx="10" fill="#0f172a" stroke="#475569"/>
+    <text x="312" y="473" fill="#f8fafc" font-size="13" font-weight="650">MinerU API</text>
+    <text x="312" y="489" fill="#94a3b8" font-size="10">optional · cloud</text>
+    <rect x="400" y="454" width="192" height="44" rx="10" fill="#0f172a" stroke="#475569"/>
+    <text x="496" y="473" fill="#f8fafc" font-size="13" font-weight="650">RapidOCR</text>
+    <text x="496" y="489" fill="#94a3b8" font-size="10">image · bbox · confidence</text>
+    <path d="M328 420 V392 H456 V366" stroke="#60a5fa" stroke-width="2" marker-end="url(#arrow)"/>
 
     <rect x="640" y="420" width="592" height="92" rx="16" fill="#0f172a" stroke="#475569"/>
     <text x="936" y="454" fill="#e2e8f0" font-size="14" font-weight="650">Deterministic by design</text>
