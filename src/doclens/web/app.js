@@ -32,6 +32,8 @@ const state = {
   health: null,
   theme: localStorage.getItem(THEME_KEY) || "dark",
   uploadPreviewUrl: null,
+  metricValues: { documents: 0, evidence: 0, verified: 0 },
+  dragConversationId: null,
 };
 
 let toastTimer = null;
@@ -45,6 +47,10 @@ const messageSnapshots = new WeakMap();
 const toolSnapshots = new WeakMap();
 const evidenceSnapshots = new WeakMap();
 let scopeSnapshot = "";
+const metricAnimations = new Map();
+const ambientAnimations = [];
+const copyFeedbackTimers = new Map();
+let uploadOrbAnimation = null;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -202,6 +208,7 @@ function renderConversations() {
       item.dataset.conversationId = conversation.id;
       const button = el("button", "conversation-button");
       button.type = "button";
+      button.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
       button.addEventListener("click", () => {
         state.activeConversationId = conversation.id;
         state.searchSequence += 1;
@@ -210,13 +217,55 @@ function renderConversations() {
         saveConversations();
         renderAll();
       });
+      button.addEventListener("keydown", (event) => {
+        if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+        event.preventDefault();
+        const moved = moveConversation(conversation.id, event.key === "ArrowUp" ? -1 : 1);
+        if (moved) {
+          const movedItem = $$(".conversation-item").find((node) => node.dataset.conversationId === conversation.id);
+          movedItem?.querySelector(".conversation-button")?.focus();
+        }
+      });
       const remove = el("button", "conversation-delete", "×");
       remove.type = "button";
       remove.addEventListener("click", (event) => {
         event.stopPropagation();
         deleteConversation(conversation.id);
       });
-      item.append(button, remove);
+      const grip = el("span", "conversation-grip");
+      grip.setAttribute("aria-hidden", "true");
+      item.draggable = true;
+      item.addEventListener("dragstart", (event) => {
+        state.dragConversationId = conversation.id;
+        item.dataset.dragging = "true";
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("text/plain", conversation.id);
+        }
+      });
+      item.addEventListener("dragend", () => {
+        state.dragConversationId = null;
+        delete item.dataset.dragging;
+        for (const node of $$(".conversation-item")) delete node.dataset.drop;
+      });
+      item.addEventListener("dragover", (event) => {
+        if (!state.dragConversationId || state.dragConversationId === conversation.id) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+        item.dataset.drop = "true";
+      });
+      item.addEventListener("dragleave", () => delete item.dataset.drop);
+      item.addEventListener("drop", (event) => {
+        event.preventDefault();
+        delete item.dataset.drop;
+        const sourceId = event.dataTransfer?.getData("text/plain") || state.dragConversationId;
+        if (!sourceId) return;
+        const rect = typeof item.getBoundingClientRect === "function" ? item.getBoundingClientRect() : null;
+        const after = rect ? event.clientY > rect.top + rect.height / 2 : false;
+        reorderConversation(sourceId, conversation.id, after ? "after" : "before");
+        state.dragConversationId = null;
+      });
+      item.append(grip, button, remove);
     }
     const button = item.querySelector(".conversation-button");
     const remove = item.querySelector(".conversation-delete");
@@ -232,6 +281,203 @@ function renderConversations() {
 
 function setText(node, text) {
   if (node && node.textContent !== String(text)) node.textContent = String(text);
+}
+
+function formatMetricValue(value) {
+  return Math.max(0, Math.round(Number(value) || 0)).toLocaleString("zh-CN");
+}
+
+function setMetricValue(key, nextValue) {
+  const targets = $$(`[data-metric="${key}"]`);
+  const safeValue = Math.max(0, Math.round(Number(nextValue) || 0));
+  const previous = Number(state.metricValues[key] ?? 0);
+  state.metricValues[key] = safeValue;
+  if (!targets.length) return;
+  for (const node of targets) {
+    node.dataset.value = String(safeValue);
+    metricAnimations.get(node)?.cancel?.();
+    metricAnimations.delete(node);
+    if (previous === safeValue || motionSuppressed()) {
+      setText(node, formatMetricValue(safeValue));
+      continue;
+    }
+    const started = performance.now();
+    const duration = 420;
+    const tick = (timestamp) => {
+      if (!node.isConnected) return;
+      const now = typeof timestamp === "number" ? timestamp : performance.now();
+      const progress = Math.min(1, Math.max(0, (now - started) / duration));
+      const eased = 1 - (1 - progress) ** 3;
+      node.textContent = formatMetricValue(previous + (safeValue - previous) * eased);
+      if (progress < 1) {
+        const handle = requestAnimationFrame(tick);
+        metricAnimations.set(node, { cancel: () => cancelAnimationFrame(handle) });
+      } else {
+        node.textContent = formatMetricValue(safeValue);
+        metricAnimations.delete(node);
+      }
+    };
+    tick(started);
+  }
+}
+
+function renderMetrics() {
+  const conversation = activeConversation();
+  const evidence = (conversation?.messages || []).flatMap((message) => message.evidence || []);
+  const verified = evidence.filter((item) => item.verification?.status === "verified").length;
+  setMetricValue("documents", state.documents.length);
+  setMetricValue("evidence", evidence.length);
+  setMetricValue("verified", verified);
+  const summary = $("#metric-summary");
+  if (summary) setText(summary, `${state.documents.length} 篇文档，${evidence.length} 条证据，${verified} 条已验证`);
+}
+
+function prepareHeroTitle() {
+  const title = $("#empty-title");
+  if (!title || title.dataset.split === "true") return;
+  const parts = [];
+  for (const node of [...title.childNodes]) {
+    if (node.nodeType === 1 && node.tagName === "BR") parts.push({ br: true });
+    else if (node.nodeType === 1) parts.push({ text: node.textContent, gradient: true });
+    else if (node.nodeType === 3) parts.push({ text: node.textContent, gradient: false });
+  }
+  const label = title.textContent.replace(/\s+/g, " ").trim();
+  title.replaceChildren();
+  let index = 0;
+  for (const part of parts) {
+    if (part.br) {
+      title.append(document.createElement("br"));
+      continue;
+    }
+    for (const character of [...part.text]) {
+      if (character === "\n") continue;
+      const span = el("span", `hero-char${part.gradient ? " hero-gradient" : ""}`);
+      span.textContent = character === " " ? "\u00a0" : character;
+      span.style.setProperty("--char-index", String(index));
+      index += 1;
+      title.append(span);
+    }
+  }
+  title.dataset.split = "true";
+  title.setAttribute("aria-label", label);
+}
+
+function stopAmbientMotion(reset = true) {
+  for (const animation of ambientAnimations) animation.cancel?.();
+  ambientAnimations.length = 0;
+  if (!reset) return;
+  for (const orb of $$(".ambient-orb")) {
+    orb.style.transform = "none";
+    orb.style.opacity = "";
+  }
+  const aura = $(".prism-aura");
+  if (aura) {
+    aura.style.transform = "none";
+    aura.style.opacity = "";
+  }
+}
+
+function startAmbientMotion() {
+  stopAmbientMotion(false);
+  if (motionSuppressed()) return;
+  const orbs = $$(".ambient-orb");
+  orbs.forEach((orb, index) => {
+    if (typeof orb.animate !== "function") return;
+    const animation = orb.animate([
+      { transform: "translate3d(0, 0, 0) scale(1)", opacity: 0.8 },
+      { transform: `translate3d(${index % 2 === 0 ? "5%" : "-4%"}, ${index % 2 === 0 ? "-4%" : "5%"}, 0) scale(1.12)`, opacity: 1 },
+    ], {
+      duration: 52000 + index * 8000,
+      direction: "alternate",
+      iterations: Infinity,
+      easing: "ease-in-out",
+    });
+    ambientAnimations.push(animation);
+  });
+  const aura = $(".prism-aura");
+  if (aura && typeof aura.animate === "function") {
+    ambientAnimations.push(aura.animate([
+      { transform: "scale(0.96) rotate(0deg)", opacity: 0.65 },
+      { transform: "scale(1.05) rotate(8deg)", opacity: 1 },
+    ], { duration: 24000, direction: "alternate", iterations: Infinity, easing: "ease-in-out" }));
+  }
+}
+
+function setCopyFeedback(evidenceKey, stateName) {
+  if (!evidenceKey) return;
+  const buttons = $$(".copy-button, [data-action='copy']").filter((button) => button.dataset.copyId === evidenceKey);
+  for (const button of buttons) {
+    const label = button.querySelector(".copy-label");
+    button.dataset.state = stateName;
+    const text = stateName === "success" ? "已复制" : stateName === "error" ? "复制失败" : stateName === "pending" ? "复制中…" : "复制引用";
+    if (label) setText(label, text);
+    else setText(button, text);
+  }
+  clearTimeout(copyFeedbackTimers.get(evidenceKey));
+  if (stateName === "success" || stateName === "error") {
+    copyFeedbackTimers.set(evidenceKey, setTimeout(() => {
+      for (const button of $$(".copy-button, [data-action='copy']").filter((item) => item.dataset.copyId === evidenceKey)) {
+        button.dataset.state = "idle";
+        const label = button.querySelector(".copy-label");
+        if (label) setText(label, "复制引用");
+        else setText(button, "复制引用");
+      }
+      copyFeedbackTimers.delete(evidenceKey);
+    }, 1600));
+  }
+}
+
+function moveConversation(id, offset) {
+  const index = state.conversations.findIndex((item) => item.id === id);
+  const target = index + Number(offset);
+  if (index < 0 || !Number.isFinite(target) || target < 0 || target >= state.conversations.length || target === index) return false;
+  const [item] = state.conversations.splice(index, 1);
+  state.conversations.splice(target, 0, item);
+  saveConversations();
+  renderConversations();
+  return true;
+}
+
+function reorderConversation(sourceId, targetId, position = "before") {
+  if (!sourceId || !targetId || sourceId === targetId) return false;
+  const sourceIndex = state.conversations.findIndex((item) => item.id === sourceId);
+  let targetIndex = state.conversations.findIndex((item) => item.id === targetId);
+  if (sourceIndex < 0 || targetIndex < 0) return false;
+  const [item] = state.conversations.splice(sourceIndex, 1);
+  if (sourceIndex < targetIndex) targetIndex -= 1;
+  const insertIndex = position === "after" ? targetIndex + 1 : targetIndex;
+  state.conversations.splice(Math.max(0, insertIndex), 0, item);
+  saveConversations();
+  renderConversations();
+  return true;
+}
+
+function updateUploadSteps(phase) {
+  const order = ["uploading", "indexing", "verifying"];
+  const current = order.indexOf(phase);
+  $$(".upload-step").forEach((step, index) => {
+    if (phase === "success") step.dataset.state = "done";
+    else if (current >= 0 && index < current) step.dataset.state = "done";
+    else if (current >= 0 && index === current) step.dataset.state = "active";
+    else step.dataset.state = "";
+  });
+}
+
+function syncUploadOrb(phase) {
+  const orb = $("#upload-orb");
+  if (!orb) return;
+  const busy = ["uploading", "indexing", "verifying"].includes(phase);
+  orb.dataset.spinning = String(busy);
+  if (uploadOrbAnimation) {
+    uploadOrbAnimation.cancel?.();
+    uploadOrbAnimation = null;
+  }
+  if (busy && !motionSuppressed() && typeof orb.animate === "function") {
+    uploadOrbAnimation = orb.animate([
+      { transform: "rotate(0deg)" },
+      { transform: "rotate(360deg)" },
+    ], { duration: 1400, iterations: Infinity, easing: "linear" });
+  }
 }
 
 function documentLibraryView(snapshot) {
@@ -346,6 +592,13 @@ function renderDocuments() {
   }
   for (const [id, row] of existing) if (!seen.has(id)) row.remove();
 
+  const skeletonRows = view.status === "loading" && !orderedRows.length
+    ? Array.from({ length: 3 }, () => {
+        const row = el("div", "skeleton-row");
+        row.setAttribute("aria-hidden", "true");
+        return row;
+      })
+    : [];
   const status = list.querySelector(".library-status");
   if (view.message) {
     const note = status || el("div", "library-status");
@@ -361,11 +614,12 @@ function renderDocuments() {
       note.append(retry);
     }
     if (!view.showRetry) note.querySelector("button")?.remove();
-    reconcileChildren(list, [note, ...orderedRows]);
+    reconcileChildren(list, [note, ...skeletonRows, ...orderedRows]);
   } else {
     status?.remove();
-    reconcileChildren(list, orderedRows);
+    reconcileChildren(list, [...skeletonRows, ...orderedRows]);
   }
+  renderMetrics();
 }
 
 async function deleteDocument(doc) {
@@ -452,8 +706,12 @@ function renderEvidenceCard(evidence) {
     const footer = el("footer", "evidence-footer");
     footer.append(el("span", "citation-id"), el("div", "evidence-actions"));
     const actions = footer.querySelector(".evidence-actions");
-    const copy = el("button", "mini-button", "复制引用");
+    const copy = el("button", "mini-button copy-button");
     copy.type = "button";
+    copy.dataset.copyId = evidence.id || evidence.citation_id || "";
+    const copyGlyph = el("span", "copy-glyph");
+    copyGlyph.setAttribute("aria-hidden", "true");
+    copy.append(copyGlyph, el("span", "copy-label", "复制引用"));
     copy.addEventListener("click", () => {
       state.selectedEvidence = evidence;
       copyCitation(evidence);
@@ -471,6 +729,7 @@ function renderEvidenceCard(evidence) {
   }
   const badge = card.querySelector(".status-badge");
   badge.dataset.status = evidence.verification?.status || "unknown";
+  card.dataset.status = evidence.verification?.status || "unknown";
   setText(badge, evidence.verification?.status || "unknown");
   setText(card.querySelector(".evidence-title"), evidence.title || evidence.doc_id || "");
   setText(card.querySelector(".evidence-page"), evidence.source_kind === "image" ? `图片 · p.${evidence.page || 1}` : evidence.page > 0 ? `p.${evidence.page}` : "page unknown");
@@ -516,7 +775,7 @@ function renderMessages() {
       const avatar = el("span", `message-avatar ${message.role}`);
       avatar.setAttribute("aria-hidden", "true");
       header.append(avatar, el("span", "message-author"), el("time", "message-time"));
-      article.append(header, el("div", "tool-stack"), el("div", "message-body"), el("div", "evidence-list"));
+      article.append(header, el("div", "tool-stack"), el("div", "message-body"), el("div", "result-summary"), el("div", "evidence-list"));
     } else if (previous?.role !== message.role) {
       article.className = `message ${message.role}`;
       article.querySelector(".message-avatar").className = `message-avatar ${message.role}`;
@@ -555,6 +814,26 @@ function renderMessages() {
       setText(bodyNode, message.content);
     }
 
+    const summary = article.querySelector(".result-summary");
+    if (summary) {
+      summary.hidden = !message.summary;
+      if (message.summary) {
+        const items = [
+          ["verified", "已验证", message.summary.verified || 0],
+          ["warning", "需注意", message.summary.warning || 0],
+          ["unverifiable", "无法验证", message.summary.unverifiable || 0],
+        ];
+        const oldChips = new Map([...summary.children].map((node) => [node.dataset.status, node]));
+        const orderedChips = items.map(([status, label, count]) => {
+          const chip = oldChips.get(status) || el("span", "summary-chip");
+          chip.dataset.status = status;
+          setText(chip, `${label} ${count}`);
+          return chip;
+        });
+        reconcileChildren(summary, orderedChips);
+      }
+    }
+
     const evidenceList = article.querySelector(".evidence-list");
     evidenceList.hidden = !message.evidence?.length;
     const oldEvidence = new Map([...evidenceList.children].map((node) => [node.dataset.evidenceId, node]));
@@ -576,6 +855,7 @@ function renderMessages() {
     if (current) state.selectedEvidence = current;
   }
   renderHeader();
+  renderMetrics();
 }
 
 function shouldAutoScroll({ reason, previousEvidenceCount = 0, nextEvidenceCount = 0 } = {}) {
@@ -898,6 +1178,8 @@ function setUploadPhase(phase) {
   state.uploadPhase = phase;
   $("#upload-status").textContent = labels[phase] || labels.idle;
   $("#upload-status").dataset.phase = phase;
+  updateUploadSteps(phase);
+  syncUploadOrb(phase);
   $("#confirm-upload").disabled = busy;
   $("#close-upload").disabled = busy;
   $("#cancel-upload").disabled = busy;
@@ -1089,17 +1371,32 @@ function syncMotionPreference(reduced = motionMedia?.matches || false, forced = 
   motionReducedState = Boolean(reduced);
   forcedColorsState = Boolean(forced);
   document.documentElement.dataset.motion = motionReducedState ? "reduce" : "full";
-  if (!motionSuppressed()) return;
-  for (const [node, animation] of motionAnimations) {
-    animation.cancel();
-    node.style.opacity = "1";
-    node.style.transform = "none";
+  if (motionSuppressed()) {
+    for (const [node, animation] of motionAnimations) {
+      animation.cancel();
+      node.style.opacity = "1";
+      node.style.transform = "none";
+    }
+    motionAnimations.clear();
+    for (const animation of metricAnimations.values()) animation.cancel?.();
+    metricAnimations.clear();
+    for (const [key, value] of Object.entries(state.metricValues)) {
+      for (const node of $$(`[data-metric="${key}"]`)) setText(node, formatMetricValue(value));
+    }
+    stopAmbientMotion();
+    if (uploadOrbAnimation) {
+      uploadOrbAnimation.cancel?.();
+      uploadOrbAnimation = null;
+    }
+    syncUploadOrb(state.uploadPhase);
+    return;
   }
-  motionAnimations.clear();
+  startAmbientMotion();
+  syncUploadOrb(state.uploadPhase);
 }
 
 function playMotion(node, keyframes, options = {}) {
-  if (motionSuppressed() || typeof node.animate !== "function") return null;
+  if (!node || motionSuppressed() || typeof node.animate !== "function") return null;
   const animation = node.animate(keyframes, {
     duration: options.duration || 180,
     easing: options.easing || "cubic-bezier(0.22, 1, 0.36, 1)",
@@ -1296,9 +1593,10 @@ function renderInspector() {
 
   const actionsSection = section("actions", "inspector-section");
   const actions = el("div", "inspector-actions");
-  const copy = el("button", "secondary-button", "复制引用");
+  const copy = el("button", "secondary-button copy-button", "复制引用");
   copy.type = "button";
   copy.dataset.action = "copy";
+  copy.dataset.copyId = evidence.id || evidence.citation_id || "";
   copy.addEventListener("click", () => copyCitation(evidence));
   const verify = el("button", "secondary-button", "重新校验");
   verify.type = "button";
@@ -1368,8 +1666,11 @@ async function copyTextWithFallback(text) {
 
 async function copyCitation(evidence) {
   const text = citationText(evidence);
+  const evidenceKey = evidence.id || evidence.citation_id || "";
+  setCopyFeedback(evidenceKey, "pending");
   try {
     const method = await copyTextWithFallback(text);
+    setCopyFeedback(evidenceKey, "success");
     const content = state.selectedEvidence?.id === evidence.id ? $("#inspector-content") : null;
     const card = $$(".evidence-card").find((node) => node.dataset.evidenceId === evidence.id);
     const host = content || card;
@@ -1378,6 +1679,7 @@ async function copyCitation(evidence) {
     announce(method === "clipboard" ? "引用已复制" : "浏览器剪贴板接口不可用，已用兼容方式复制");
     return true;
   } catch {
+    setCopyFeedback(evidenceKey, "error");
     const content = state.selectedEvidence?.id === evidence.id ? $("#inspector-content") : null;
     const card = $$(".evidence-card").find((node) => node.dataset.evidenceId === evidence.id);
     const host = content || card;
@@ -1648,11 +1950,18 @@ function openPdfLocatorFallback(evidence, invoker, error) {
 function applyTheme() {
   document.documentElement.dataset.theme = state.theme;
   localStorage.setItem(THEME_KEY, state.theme);
+  const themeColor = state.theme === "dark" ? "#07080d" : "#f2efe9";
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", themeColor);
 }
 
 function toggleTheme() {
   state.theme = state.theme === "dark" ? "light" : "dark";
   applyTheme();
+  playMotion($(".theme-glyph"), [
+    { transform: "rotate(0deg) scale(1)" },
+    { transform: "rotate(180deg) scale(1.12)" },
+    { transform: "rotate(180deg) scale(1)" },
+  ], { duration: 320, easing: "cubic-bezier(0.34, 1.56, 0.64, 1)" });
 }
 
 function syncSidebarAccessibility() {
@@ -1688,6 +1997,8 @@ function bindEvents() {
   $("#new-chat").addEventListener("click", newChat);
   $("#clear-history").addEventListener("click", clearHistory);
   $("#theme-toggle").addEventListener("click", toggleTheme);
+  $("#hero-upload")?.addEventListener("click", openUploadDialog);
+  $("#hero-focus")?.addEventListener("click", () => $("#chat-input").focus());
   $("#menu-button").addEventListener("click", openSidebar);
   $("#mobile-backdrop").addEventListener("click", closeSidebar);
   $("#inspector-toggle").addEventListener("click", () => {
@@ -1780,6 +2091,10 @@ function bindEvents() {
       refreshHealth();
       refreshDocuments();
     }
+    for (const animation of ambientAnimations) {
+      if (document.hidden) animation.pause?.();
+      else animation.play?.();
+    }
   });
 }
 
@@ -1793,6 +2108,7 @@ async function init() {
   if (!state.conversations.length) state.conversations.push(createConversation());
   if (!activeConversation()) state.activeConversationId = state.conversations[0].id;
   saveConversations();
+  prepareHeroTitle();
   bindEvents();
   syncSidebarAccessibility();
   renderAll();
