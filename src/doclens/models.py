@@ -43,6 +43,7 @@ class Block:
         char_end: 在全文 Markdown 中的结束字符偏移。
         heading_path: 该块所属标题的层级路径，例如 ``["3 方法", "3.1 数据集"]``。
         kind: 块类型，``"text"`` / ``"table"`` / ``"equation"``。
+        locator: 可选的稳定源区域定位信息；保留原 ``bbox`` 以兼容图片 OCR。
     """
 
     text: str
@@ -51,10 +52,11 @@ class Block:
     char_end: int = 0
     heading_path: list[str] = field(default_factory=list)
     kind: str = "text"
-    # 图片 OCR 块的原文区域，坐标相对于原图左上角，单位为像素。
+    # PDF 块使用可见页面左上角为原点的点坐标；图片 OCR 块使用原图像素坐标。
     bbox: list[float] | None = None
     # OCR 识别置信度；PDF 文本块为 None。
     confidence: float | None = None
+    locator: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """转为可 JSON 序列化的字典。"""
@@ -67,6 +69,7 @@ class Block:
             "kind": self.kind,
             "bbox": self.bbox,
             "confidence": self.confidence,
+            "locator": self.locator,
         }
 
 

@@ -59,7 +59,7 @@ def _bbox_from_points(points: Any) -> list[float]:
     return [min(xs), min(ys), max(xs), max(ys)]
 
 
-def _reading_order(items: list[dict[str, Any]], width: int, height: int) -> list[dict[str, Any]]:
+def _reading_order(items: list[dict[str, Any]], width: float, height: float) -> list[dict[str, Any]]:
     """对 OCR 块做稳定的阅读顺序排序。
 
     单栏图片按行排序；明显的左右双栏先左后右，避免逐行交错。
@@ -76,8 +76,8 @@ def _reading_order(items: list[dict[str, Any]], width: int, height: int) -> list
         right = [item for item in items if item["bbox"][0] >= split]
         crossing = [item for item in items if item["bbox"][0] < split < item["bbox"][2]]
         if len(left) >= 3 and len(right) >= 3 and len(crossing) <= 1:
-            return _reading_order(left, int(split), height) + _reading_order(
-                right, int(width - split), height
+            return _reading_order(left, split, height) + _reading_order(
+                right, width - split, height
             )
 
     ordered = sorted(items, key=lambda item: (item["bbox"][1], item["bbox"][0]))

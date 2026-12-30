@@ -42,7 +42,7 @@
             <h2 id="documents-title">文档库</h2>
             <button class="text-button" id="upload-button" type="button">上传</button>
           </div>
-          <div class="document-list" id="document-list"></div>
+          <div class="document-list" id="document-list" aria-busy="false"></div>
         </section>
       </div>
 
@@ -96,7 +96,7 @@
       </section>
 
       <div class="composer-wrap">
-        <form class="composer" id="composer" aria-labelledby="composer-label">
+        <form class="composer" id="composer" aria-labelledby="composer-label" aria-busy="false">
           <label class="visually-hidden" id="composer-label" for="chat-input">输入检索词或问题</label>
           <textarea id="chat-input" name="query" rows="1" maxlength="4000" enterkeyhint="search" placeholder="输入检索词或问题，查看原文证据…" aria-describedby="composer-help"></textarea>
           <div class="composer-toolbar">
@@ -121,11 +121,13 @@
       </div>
     </main>
 
+    <div class="inspector-backdrop" id="inspector-backdrop" hidden></div>
     <aside class="inspector" id="inspector" aria-label="引用检查器" hidden>
       <header class="inspector-header">
         <div>
           <p class="eyebrow">CITATION INSPECTOR</p>
-          <h2>引用检查器</h2>
+          <h2 id="inspector-title">引用检查器</h2>
+          <p class="inspector-description" id="inspector-description">查看引用标识、原文证据、确定性校验与来源信息。</p>
         </div>
         <button class="icon-button" id="close-inspector" type="button" aria-label="关闭检查器">
           <span aria-hidden="true">×</span>
@@ -146,7 +148,7 @@
           <span aria-hidden="true">×</span>
         </button>
       </header>
-      <p class="dialog-description">PDF 直接索引；图片会自动识别，只有文字图片进入文档库，非文字图片自动跳过。文件只进入这台机器。</p>
+      <p class="dialog-description" tabindex="-1">PDF 直接索引；图片会自动识别，只有文字图片进入文档库，非文字图片自动跳过。文件只进入这台机器。关闭窗口不会取消已经开始的后台处理。</p>
       <label class="file-drop" for="file-input">
         <span class="file-drop-icon" aria-hidden="true">PDF / IMG</span>
         <strong>选择 PDF 或文字图片</strong>
@@ -155,14 +157,72 @@
       <input class="visually-hidden" type="file" id="file-input" name="file" accept="application/pdf,.pdf,image/png,image/jpeg,image/webp,image/bmp,image/tiff">
       <div class="upload-preview" id="upload-preview" hidden></div>
       <div class="upload-meta" id="upload-meta"></div>
+      <div class="upload-status" id="upload-status" role="status" aria-live="polite" aria-atomic="true">准备上传</div>
+      <div class="upload-error" id="upload-error" role="alert" hidden></div>
       <div class="dialog-actions">
-        <button class="secondary-button" id="cancel-upload" type="button">取消</button>
+        <button class="secondary-button" id="cancel-upload" type="button">关闭</button>
         <button class="primary-button" id="confirm-upload" type="submit">上传并索引</button>
       </div>
     </form>
   </dialog>
 
-  <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <div class="visually-hidden" id="announcer" aria-live="polite"></div>
+  <dialog class="pdf-viewer" id="pdf-viewer" aria-labelledby="pdf-viewer-title" aria-describedby="pdf-viewer-quote pdf-viewer-block-note">
+    <header class="pdf-viewer-header">
+      <div class="pdf-viewer-heading">
+        <p class="eyebrow">SOURCE LOCATOR</p>
+        <h2 id="pdf-viewer-heading" tabindex="-1">查看原文定位</h2>
+      </div>
+      <button class="icon-button" type="button" data-action="close" aria-label="关闭原文定位窗口">
+        <span aria-hidden="true">×</span>
+      </button>
+    </header>
+
+    <div class="pdf-viewer-summary">
+      <div>
+        <h3 id="pdf-viewer-title">PDF 原文定位</h3>
+        <p id="pdf-viewer-subtitle" class="pdf-viewer-subtitle"></p>
+      </div>
+      <div class="pdf-viewer-page-meta">
+        <strong id="pdf-viewer-page-label">页码未知</strong>
+        <span id="pdf-viewer-page-count"></span>
+      </div>
+    </div>
+
+    <p class="pdf-viewer-block-note" id="pdf-viewer-block-note">高亮标出证据所在的原文块/区域，不是逐字或精确子串边界。</p>
+    <noscript><p>查看 PDF 原文定位需要启用 JavaScript；仍可在证据卡片中使用“检查”和“读取原文”。</p></noscript>
+    <dl class="pdf-viewer-identity">
+      <div><dt>引用</dt><dd id="pdf-viewer-citation" class="mono"></dd></div>
+      <div><dt>定位标识</dt><dd id="pdf-viewer-locator" class="mono"></dd></div>
+      <div><dt>内容哈希</dt><dd id="pdf-viewer-hash" class="mono"></dd></div>
+    </dl>
+    <blockquote id="pdf-viewer-quote" class="pdf-viewer-quote"></blockquote>
+
+    <div class="pdf-viewer-toolbar" role="group" aria-label="原文定位操作">
+      <button class="secondary-button" type="button" data-action="clear" aria-pressed="false" disabled>清除高亮</button>
+      <button class="secondary-button" type="button" data-action="retry">重试</button>
+      <a class="secondary-button" id="pdf-viewer-fallback-link" href="" target="_blank" rel="noopener noreferrer" hidden>打开 PDF 第 N 页</a>
+    </div>
+
+    <p class="pdf-viewer-status" id="pdf-viewer-status" role="status" aria-live="polite" aria-atomic="true">正在准备原文定位…</p>
+    <div class="pdf-viewer-error" id="pdf-viewer-error" role="alert" hidden></div>
+    <div class="pdf-viewer-warning" id="pdf-viewer-warning" hidden></div>
+
+    <div class="pdf-viewer-stage" id="pdf-viewer-stage">
+      <div class="pdf-viewer-page" id="pdf-viewer-page" hidden>
+        <canvas id="pdf-viewer-canvas" aria-label="PDF 原文页面预览" role="img"></canvas>
+        <div class="pdf-highlight-layer" id="pdf-viewer-highlights" aria-label="原文区域高亮"></div>
+      </div>
+      <p class="pdf-viewer-placeholder" id="pdf-viewer-placeholder">正在加载 PDF 页面。加载期间可阅读证据原文和页面文本。</p>
+    </div>
+
+    <section class="pdf-viewer-fallback" id="pdf-viewer-fallback" aria-labelledby="pdf-viewer-fallback-title">
+      <h3 id="pdf-viewer-fallback-title">证据与页面文本回退</h3>
+      <p>无法显示 PDF 预览或高亮时，仍可在这里阅读证据和索引中的页面文本。</p>
+      <pre id="pdf-viewer-page-text" tabindex="0" aria-label="源 PDF 页面文本">正在读取源 PDF 页面文本…</pre>
+    </section>
+  </dialog>
+
+  <div class="toast" id="toast" aria-hidden="true"></div>
+  <div class="visually-hidden" id="announcer" aria-live="polite" aria-atomic="true"></div>
 </body>
 </html>

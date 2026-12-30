@@ -32,6 +32,10 @@ ocr = [
     "pillow>=10.0",
     "rapidocr-onnxruntime>=1.4,<2",
 ]
+local = [
+    "torch>=2.2",
+    "transformers>=4.41,<5",
+]
 
 [project.scripts]
 doclens = "doclens.cli:main"
@@ -48,7 +52,7 @@ package-dir = { "" = "src" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-"doclens.web" = ["*.html", "*.css", "*.js", "*.svg"]
+"doclens.web" = ["*.html", "*.css", "*.js", "*.mjs", "*.svg", "LICENSE.pdfjs"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

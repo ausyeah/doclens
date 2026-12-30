@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """MCP 服务器工具的测试。
 
-通过 FastMCP 的内存客户端直接调用工具，验证 13 个工具的契约。
+通过 FastMCP 的内存客户端直接调用工具，验证 18 个工具的契约。
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ async def _call(server, tool: str, args: dict) -> object:
 
 
 async def test_tools_are_registered(server) -> None:
-    """13 个工具都注册上了。"""
+    """18 个工具都注册上了。"""
     from fastmcp import Client
 
     async with Client(server) as client:
@@ -45,6 +45,7 @@ async def test_tools_are_registered(server) -> None:
         "inspect_image",
         "list_documents",
         "reindex_document",
+        "document_quality",
         "delete_document",
         "search",
         "read_document",
@@ -54,8 +55,33 @@ async def test_tools_are_registered(server) -> None:
         "locate",
         "verify_citation",
         "evidence_bundle",
+        "embedding_status",
+        "embedding_backfill",
+        "embedding_pause",
+        "embedding_resume",
     }
-    assert expected <= names
+    assert names == expected
+
+
+async def test_embedding_tools_are_explicit_and_persistent(server) -> None:
+    assert await _call(server, "embedding_status", {}) == {
+        "status": "disabled",
+        "provider": "none",
+        "model": None,
+        "namespace": None,
+        "paused": False,
+        "stats": {
+            "total_blocks": 0,
+        },
+        "last_run": None,
+    }
+    assert await _call(server, "embedding_backfill", {}) == {
+        "status": "disabled", "job_id": None,
+    }
+    assert await _call(server, "embedding_pause", {}) == {"status": "paused"}
+    assert (await _call(server, "embedding_status", {}))["paused"] is True
+    assert await _call(server, "embedding_resume", {}) == {"status": "resumed"}
+    assert (await _call(server, "embedding_status", {}))["paused"] is False
 
 
 async def test_index_and_search(server, sample_pdf: Path) -> None:

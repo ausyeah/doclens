@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .backends.base import BackendError
 from .pipeline import IngestPipeline, get_backend
 from .store import Store
 
@@ -51,6 +52,8 @@ class JobManager:
         force: bool = False,
         backend: str = "local",
         cleanup_if_skipped: bool = False,
+        ocr: str | None = None,
+        ocr_min_useful_chars: int | None = None,
     ) -> str:
         """提交一个摄入任务。
 
@@ -60,6 +63,8 @@ class JobManager:
             force: 是否忽略增量判定并强制重新解析。
             backend: 解析后端名称。
             cleanup_if_skipped: 任务结果为 skipped 时删除输入文件；仅用于临时上传文件。
+            ocr: PDF OCR 策略。
+            ocr_min_useful_chars: auto 模式的原生有用文本阈值。
 
         Returns:
             任务标识。
@@ -74,6 +79,8 @@ class JobManager:
             "force": force,
             "backend": backend,
             "cleanup_if_skipped": cleanup_if_skipped,
+            "ocr": ocr,
+            "ocr_min_useful_chars": ocr_min_useful_chars,
         }
         with self._lock:
             if self._closed:
@@ -85,6 +92,8 @@ class JobManager:
                 "force": force,
                 "backend": backend,
                 "cleanup_if_skipped": cleanup_if_skipped,
+                "ocr": ocr,
+                "ocr_min_useful_chars": ocr_min_useful_chars,
                 "status": "queued",
                 "created_at": time.time(),
                 "started_at": None,
@@ -153,17 +162,29 @@ class JobManager:
         try:
             # 每个任务独立开关连接，确保 SQLite 连接不跨任务、跨线程共享。
             with Store(self.db_path) as store:
-                pipeline = IngestPipeline(store, get_backend(request["backend"]))
+                pipeline = IngestPipeline(
+                    store,
+                    get_backend(
+                        request["backend"],
+                        ocr=request.get("ocr"),
+                        ocr_min_useful_chars=request.get("ocr_min_useful_chars"),
+                    ),
+                )
                 result = pipeline.ingest_file(
                     request["path"],
                     title=request["title"],
                     force=request["force"],
+                    ocr=request.get("ocr"),
+                    ocr_min_useful_chars=request.get("ocr_min_useful_chars"),
                 )
         except Exception as exc:
             with self._lock:
                 job["status"] = "failed"
                 job["finished_at"] = time.time()
                 job["error"] = f"{type(exc).__name__}: {exc}"
+                job["error_details"] = (
+                    exc.to_dict() if isinstance(exc, BackendError) else None
+                )
         else:
             if request.get("cleanup_if_skipped") and result.get("status") == "skipped":
                 try:
@@ -175,3 +196,4 @@ class JobManager:
                 job["status"] = "completed"
                 job["finished_at"] = time.time()
                 job["result"] = result
+                job["parse_status"] = result.get("parse_status")
