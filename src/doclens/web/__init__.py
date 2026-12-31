@@ -11,8 +11,13 @@ from starlette.routing import Route
 _ASSET_TYPES = {
     "index.html": "text/html; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
+    "pdf-highlight.js": "text/javascript; charset=utf-8",
+    "pdf-viewer.js": "text/javascript; charset=utf-8",
+    "pdf.mjs": "text/javascript; charset=utf-8",
+    "pdf.worker.mjs": "text/javascript; charset=utf-8",
     "styles.css": "text/css; charset=utf-8",
     "favicon.svg": "image/svg+xml",
+    "LICENSE.pdfjs": "text/plain; charset=utf-8",
 }
 
 

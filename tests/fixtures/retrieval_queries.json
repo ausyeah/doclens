@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "description": "Frozen synthetic public-text retrieval queries; ordinals are stable per fixture document.",
+  "queries": [
+    {
+      "query": "federated learning privacy",
+      "relevant": [{"doc_id": "synthetic-ml", "ordinal": 0}]
+    },
+    {
+      "query": "SQLite full text search",
+      "relevant": [{"doc_id": "synthetic-db", "ordinal": 0}]
+    },
+    {
+      "query": "向量检索 embedding",
+      "relevant": [{"doc_id": "synthetic-ml", "ordinal": 1}]
+    },
+    {
+      "query": "database transactions rollback",
+      "relevant": [{"doc_id": "synthetic-db", "ordinal": 1}]
+    }
+  ]
+}

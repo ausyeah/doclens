@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
 """DocLens 的 MCP 服务器。
 
-对外暴露 13 个工具，分六组：
+对外暴露 18 个工具，分七组：
 
-- **摄取**：`index_document` / `list_documents` / `reindex_document` / `delete_document`
+- **摄取**：`index_document` / `list_documents` / `reindex_document` / `document_quality` / `delete_document`
 - **图片眼睛**：`inspect_image`
 - **检索**：`search` / `read_document`
 - **精读**：`document_toc` / `extract_tables` / `extract_equations`
 - **引用**：`locate` / `verify_citation`
 - **证据**：`evidence_bundle`
+- **Embedding**：`embedding_status` / `embedding_backfill` / `embedding_pause` / `embedding_resume`
 
 传输方式有两种：
 
@@ -29,7 +30,10 @@ from pydantic import StrictBool, StrictInt
 from . import __version__
 from .backends.base import BackendError
 from .citations import CitationVerifier
+from .embedding import EmbeddingConfig, config_from_env
+from .embedding_jobs import EmbeddingBackfillManager
 from .pipeline import IngestPipeline
+from .retrieval import RetrievalRuntime
 from .store import Store
 
 # 默认数据库位置：用户目录下的 .doclens/index.db
@@ -69,7 +73,11 @@ def _format_equation_latex(text: str) -> str:
     return f"$$ {value} $$"
 
 
-def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
+def build_server(
+    db_path: str | os.PathLike[str] | None = None,
+    *,
+    embedding_config: EmbeddingConfig | None = None,
+) -> FastMCP:
     """构建 MCP 服务器实例。
 
     Args:
@@ -82,6 +90,9 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
     store = Store(resolved)
     pipeline = IngestPipeline(store)
     verifier = CitationVerifier(store)
+    config = embedding_config or config_from_env()
+    retrieval = RetrievalRuntime(store, config)
+    embeddings = EmbeddingBackfillManager(resolved, config, provider=retrieval.provider)
 
     mcp = FastMCP(
         name="doclens",
@@ -93,7 +104,14 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
     # 摄取组
     # ------------------------------------------------------------------
     @mcp.tool
-    def index_document(path: str, *, force: StrictBool = False, title: str | None = None) -> dict[str, Any]:
+    def index_document(
+        path: str,
+        *,
+        force: StrictBool = False,
+        title: str | None = None,
+        ocr: str | None = None,
+        ocr_min_useful_chars: StrictInt | None = None,
+    ) -> dict[str, Any]:
         """索引一个 PDF 或文字图片。
 
         同一个文件重复索引时，若内容未变化会自动跳过解析（增量）。
@@ -102,14 +120,28 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
             path: PDF 或文字图片的本地路径。
             force: 为 true 时忽略增量判定，强制重新解析。
             title: 可选的标题覆盖值。
+            ocr: PDF OCR 策略，`off` / `auto` / `all`；留空使用后端默认值。
+            ocr_min_useful_chars: auto 模式的原生有用文本阈值。
 
         Returns:
             含 doc_id、页数、块数、耗时的结果字典。
         """
         try:
-            return pipeline.ingest_file(path, force=force, title=title)
-        except BackendError as exc:
-            return {"status": "failed", "reason": str(exc), "stage": exc.stage}
+            return pipeline.ingest_file(
+                path,
+                force=force,
+                title=title,
+                ocr=ocr,
+                ocr_min_useful_chars=ocr_min_useful_chars,
+            )
+        except (BackendError, ValueError) as exc:
+            if isinstance(exc, BackendError):
+                return exc.to_dict()
+            return {
+                "status": "failed",
+                "reason": str(exc),
+                "stage": getattr(exc, "stage", "parse"),
+            }
 
     @mcp.tool
     def inspect_image(path: str) -> dict[str, Any]:
@@ -130,7 +162,7 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         try:
             return LocalImageBackend().inspect(path)
         except BackendError as exc:
-            return {"status": "failed", "reason": str(exc), "stage": exc.stage}
+            return exc.to_dict()
 
     @mcp.tool
     def list_documents(*, include_inactive: StrictBool = False) -> list[dict[str, Any]]:
@@ -146,7 +178,12 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
 
     @mcp.tool
     def reindex_document(
-        path: str, *, title: str | None = None, backend: str = "local"
+        path: str,
+        *,
+        title: str | None = None,
+        backend: str = "local",
+        ocr: str | None = None,
+        ocr_min_useful_chars: StrictInt | None = None,
     ) -> dict[str, Any]:
         """强制重新解析并索引一个 PDF 或文字图片。
 
@@ -156,6 +193,8 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
             path: PDF 或文字图片的本地路径。
             title: 可选的标题覆盖值。
             backend: 解析后端，`local` 为本地离线解析，`mineru_api` 为 MinerU 云 API。
+            ocr: PDF OCR 策略，`off` / `auto` / `all`。
+            ocr_min_useful_chars: auto 模式的原生有用文本阈值。
 
         Returns:
             含 doc_id、页数、块数、耗时的结果字典。
@@ -163,10 +202,50 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         try:
             from .pipeline import get_backend
 
-            pipe = IngestPipeline(store, get_backend(backend))
-            return pipe.ingest_file(path, force=True, title=title)
-        except BackendError as exc:
-            return {"status": "failed", "reason": str(exc), "stage": exc.stage}
+            pipe = IngestPipeline(
+                store,
+                get_backend(
+                    backend,
+                    ocr=ocr,
+                    ocr_min_useful_chars=ocr_min_useful_chars,
+                ),
+            )
+            return pipe.ingest_file(
+                path,
+                force=True,
+                title=title,
+                ocr=ocr,
+                ocr_min_useful_chars=ocr_min_useful_chars,
+            )
+        except (BackendError, ValueError) as exc:
+            if isinstance(exc, BackendError):
+                return exc.to_dict()
+            return {
+                "status": "failed",
+                "reason": str(exc),
+                "stage": getattr(exc, "stage", "parse"),
+            }
+
+    @mcp.tool
+    def document_quality(doc_id: str) -> dict[str, Any]:
+        """读取已持久化的摄取质量报告，不重新解析或 OCR 源文件。
+
+        仅返回当前 active 文档；不存在、已删除或已被新版本替换的文档
+        都返回 ``status="not_found"``。
+
+        Args:
+            doc_id: 文档标识。
+
+        Returns:
+            有界的逐文档摄取报告；旧索引可能只提供 legacy_summary。
+        """
+        report = store.get_quality_report(doc_id)
+        if report is None:
+            return {"status": "not_found", "doc_id": doc_id}
+        document = store.get_document(doc_id)
+        if document is None or document["status"] != "active":
+            return {"status": "not_found", "doc_id": doc_id}
+        return report
 
     @mcp.tool
     def delete_document(doc_id: str) -> dict[str, Any]:
@@ -194,7 +273,9 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         doc_id: str | None = None,
         limit: int = 8,
         kind: str | None = None,
-    ) -> list[dict[str, Any]]:
+        mode: str = "fts",
+        diagnostics: StrictBool = False,
+    ) -> list[dict[str, Any]] | dict[str, Any]:
         """全文检索已索引的文档。
 
         每条命中都带 `page`（页码）、`char_start`/`char_end`（字符区间）与
@@ -205,11 +286,23 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
             doc_id: 限定在某个文档内检索，留空则检索全部。
             limit: 返回条数，默认 8。
             kind: 限定块类型，可选 `text` / `table` / `equation`。
+            mode: 检索模式，可选 `fts` / `dense` / `shadow` / `hybrid`，默认 `fts`。
+            diagnostics: shadow/hybrid 是否返回 dense/hybrid 诊断，默认 false。
 
         Returns:
             命中列表，按相关度从高到低排序。
         """
-        return store.search(query, doc_id=doc_id, limit=limit, kind=kind)
+        try:
+            return retrieval.search(
+                query,
+                doc_id=doc_id,
+                limit=limit,
+                kind=kind,
+                mode=mode,
+                diagnostics=diagnostics,
+            )
+        except ValueError as exc:
+            return {"error": str(exc)}
 
     @mcp.tool
     def read_document(
@@ -255,7 +348,7 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
             "source_kind": doc.get("source_kind", "pdf"),
             "page_sizes": doc.get("meta", {}).get("page_sizes"),
             "blocks": [block.to_dict() for block in picked]
-            if doc.get("source_kind") == "image"
+            if doc.get("source_kind") in {"pdf", "image"}
             else None,
             "start_page": start_page,
             "end_page": end_page,
@@ -317,6 +410,9 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
                     "char_end": b.char_end,
                     "heading_path": list(b.heading_path),
                     "markdown": b.text,
+                    "bbox": b.bbox,
+                    "confidence": b.confidence,
+                    "locator": b.locator,
                 }
             )
         return out
@@ -349,6 +445,9 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
                     "heading_path": list(b.heading_path),
                     "latex": _format_equation_latex(b.text),
                     "text": b.text,
+                    "bbox": b.bbox,
+                    "confidence": b.confidence,
+                    "locator": b.locator,
                 }
             )
         return out
@@ -416,6 +515,7 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         doc_ids: list[str] | None = None,
         top_k: StrictInt = 5,
         context_chars: StrictInt = 120,
+        mode: str = "fts",
     ) -> dict[str, Any]:
         """一次返回带自检结果的原文证据包。
 
@@ -424,6 +524,7 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
             doc_ids: 限定文档列表；不传表示检索全部 active 文档，传空列表返回空结果。
             top_k: 返回证据条数，默认 5，范围 1--20。
             context_chars: 每条证据前后保留的上下文字符数，默认 120。
+            mode: 检索模式，可选 `fts` / `dense` / `shadow` / `hybrid`。
 
         Returns:
             含证据列表、citation_id、页码、章节、上下文、校验状态和来源的字典。
@@ -433,12 +534,54 @@ def build_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
             doc_ids=doc_ids,
             top_k=top_k,
             context_chars=context_chars,
+            retrieval_runtime=retrieval,
+            mode=mode,
         )
+
+    @mcp.tool
+    def embedding_status() -> dict[str, Any]:
+        """查看 embedding 配置、namespace、覆盖率和回填状态。"""
+        return embeddings.status()
+
+    @mcp.tool
+    def embedding_backfill(
+        *, force: StrictBool = False, retry_failed: StrictBool = False,
+        block_ids: list[int] | None = None, max_batches: StrictInt | None = None,
+    ) -> dict[str, Any]:
+        """异步提交 embedding 回填；provider 未配置时明确返回 disabled。"""
+        try:
+            if max_batches is not None and max_batches <= 0:
+                raise ValueError("max_batches must be positive")
+            if block_ids is not None and any(value <= 0 for value in block_ids):
+                raise ValueError("block_ids must contain positive integers")
+            job_id = embeddings.submit(
+                force=force, retry_failed=retry_failed,
+                block_ids=block_ids, max_batches=max_batches,
+            )
+        except (ValueError, RuntimeError) as exc:
+            return {"status": "failed", "error": str(exc)}
+        if job_id == "disabled":
+            return {"status": "disabled", "job_id": None}
+        return {"status": "queued", "job_id": job_id}
+
+    @mcp.tool
+    def embedding_pause() -> dict[str, str]:
+        """暂停回填；当前批次完成后停止，已写入向量保留。"""
+        embeddings.pause()
+        return {"status": "paused"}
+
+    @mcp.tool
+    def embedding_resume() -> dict[str, str]:
+        """恢复回填；重新提交 backfill 从断点继续。"""
+        embeddings.resume()
+        return {"status": "resumed"}
 
     # 把 store 挂在 server 上，方便测试与高级用法取用
     mcp.doclens_store = store  # type: ignore[attr-defined]
     mcp.doclens_pipeline = pipeline  # type: ignore[attr-defined]
     mcp.doclens_verifier = verifier  # type: ignore[attr-defined]
+    mcp.doclens_retrieval = retrieval  # type: ignore[attr-defined]
+    mcp.doclens_embeddings = embeddings  # type: ignore[attr-defined]
     return mcp
 
 
@@ -449,6 +592,7 @@ def build_http_app(
     upload_dir: str | os.PathLike[str] | None = None,
     max_upload_bytes: int = 50 * 1024 * 1024,
     max_pages: int = 500,
+    embedding_config: EmbeddingConfig | None = None,
 ):
     """构造带 REST 路由的 ASGI 应用。
 
@@ -479,7 +623,8 @@ def build_http_app(
     pipeline = IngestPipeline(store)
     jobs = JobManager(resolved)
 
-    mcp = build_server(resolved)
+    config = embedding_config or config_from_env()
+    mcp = build_server(resolved, embedding_config=config)
     mcp_store = getattr(mcp, "doclens_store", None)
     mcp_app = mcp.http_app(path="/mcp", transport="http")
 
@@ -491,6 +636,9 @@ def build_http_app(
         max_upload_bytes=max_upload_bytes,
         max_pages=max_pages,
         jobs=jobs,
+        embedding_config=config,
+        embedding_jobs=getattr(mcp, "doclens_embeddings", None),
+        retrieval=getattr(mcp, "doclens_retrieval", None),
     )
     routes.append(Mount("/", app=mcp_app))
 
@@ -501,6 +649,12 @@ def build_http_app(
                 yield
             finally:
                 jobs.close()
+                retrieval = getattr(mcp, "doclens_retrieval", None)
+                if retrieval is not None:
+                    retrieval.close()
+                embeddings = getattr(mcp, "doclens_embeddings", None)
+                if embeddings is not None:
+                    embeddings.close()
                 store.close()
                 if mcp_store is not None and mcp_store is not store:
                     mcp_store.close()
@@ -509,6 +663,8 @@ def build_http_app(
     app.state.doclens_store = store  # type: ignore[attr-defined]
     app.state.doclens_pipeline = pipeline  # type: ignore[attr-defined]
     app.state.doclens_jobs = jobs  # type: ignore[attr-defined]
+    app.state.doclens_retrieval = getattr(mcp, "doclens_retrieval", None)  # type: ignore[attr-defined]
+    app.state.doclens_embeddings = getattr(mcp, "doclens_embeddings", None)  # type: ignore[attr-defined]
     return app
 
 

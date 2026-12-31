@@ -13,6 +13,7 @@ REST 摄入默认进入后台任务队列，避免同步解析阻塞事件循环
 
 from __future__ import annotations
 
+import hashlib
 import mimetypes
 import re
 import time
@@ -23,13 +24,19 @@ from typing import Any
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
+from starlette.concurrency import run_in_threadpool
 
 from . import __version__
 from .citations import CitationVerifier
+from .embedding import EmbeddingConfig, config_from_env
+from .embedding_jobs import EmbeddingBackfillManager
+from .backends.base import BackendError, file_access_error
 from .jobs import JobManager
 from .backends.local_image import IMAGE_SUFFIXES, is_image_path
 from .pipeline import IngestPipeline
 from .store import Store
+from .retrieval import RetrievalRuntime
+from .locators import normalize_min_useful_chars, normalize_ocr_mode
 
 _DEFAULT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 _DEFAULT_MAX_PAGES = 500
@@ -50,18 +57,26 @@ def _validate_pdf(path: Path, max_pages: int) -> int:
     """校验 PDF 文件头、页数和大小上限，返回页数。"""
     if path.suffix.lower() != ".pdf":
         raise ValueError("只支持 PDF 文件")
-    with path.open("rb") as handle:
-        if handle.read(5) != b"%PDF-":
-            raise ValueError("文件不是有效的 PDF")
+    try:
+        with path.open("rb") as handle:
+            if handle.read(5) != b"%PDF-":
+                raise ValueError("文件不是有效的 PDF")
+    except OSError as exc:
+        raise file_access_error(path, exc) from exc
     try:
         import pymupdf
     except ImportError as exc:  # pragma: no cover - 核心依赖总会安装
         raise RuntimeError("缺少 PyMuPDF，无法校验 PDF") from exc
     try:
-        with pymupdf.open(str(path)) as doc:
+        with pymupdf.open(stream=path.read_bytes(), filetype="pdf") as doc:
             page_count = doc.page_count
     except Exception as exc:
-        raise ValueError(f"PDF 解析失败: {exc}") from exc
+        error = file_access_error(path, exc, stage="open")
+        page_count = None
+    else:
+        error = None
+    if error is not None:
+        raise error
     if page_count <= 0:
         raise ValueError("PDF 没有页面")
     if page_count > max_pages:
@@ -130,6 +145,26 @@ def _strict_bool(value: Any, name: str) -> bool:
     return value
 
 
+def _ocr_options(payload: dict[str, Any]) -> tuple[str | None, int | None]:
+    """Validate OCR options from JSON or multipart form data."""
+    raw_mode = payload.get("ocr")
+    if raw_mode is not None and not isinstance(raw_mode, str):
+        raise ValueError("ocr 必须是 off、auto 或 all")
+    mode = normalize_ocr_mode(raw_mode) if raw_mode is not None else None
+    raw_threshold = payload.get("ocr_min_useful_chars")
+    if isinstance(raw_threshold, str):
+        try:
+            raw_threshold = int(raw_threshold)
+        except ValueError as exc:
+            raise ValueError("ocr_min_useful_chars 必须是非负整数") from exc
+    threshold = (
+        normalize_min_useful_chars(raw_threshold)
+        if raw_threshold is not None
+        else None
+    )
+    return mode, threshold
+
+
 def _optional_text(value: Any, name: str) -> str | None:
     """校验可选字符串，去除首尾空白并把空串视为未提供。"""
     if value is None:
@@ -148,6 +183,9 @@ def build_rest_routes(
     max_upload_bytes: int = _DEFAULT_MAX_UPLOAD_BYTES,
     max_pages: int = _DEFAULT_MAX_PAGES,
     jobs: JobManager | None = None,
+    embedding_config: EmbeddingConfig | None = None,
+    embedding_jobs: EmbeddingBackfillManager | None = None,
+    retrieval: RetrievalRuntime | None = None,
 ) -> list[Route]:
     """构造 REST 路由列表。
 
@@ -169,6 +207,10 @@ def build_rest_routes(
     upload_root.mkdir(parents=True, exist_ok=True)
     job_manager = jobs or JobManager(store.path)
     verifier = CitationVerifier(store)
+    config = embedding_config or config_from_env()
+    runtime = retrieval or RetrievalRuntime(store, config)
+    provider = getattr(runtime, "provider", None)
+    embeddings = embedding_jobs or EmbeddingBackfillManager(store.path, config, provider=provider)
 
     async def health(_request: Request) -> JSONResponse:
         """探活接口。"""
@@ -208,16 +250,30 @@ def build_rest_routes(
             limit = _positive_int(payload.get("limit"), 10, maximum=100)
             doc_id = _optional_text(payload.get("doc_id"), "doc_id")
             kind = _optional_text(payload.get("kind"), "kind")
+            mode = payload.get("mode", "fts")
+            if mode not in ("fts", "dense", "shadow", "hybrid"):
+                raise ValueError("mode 必须是 fts、dense、shadow 或 hybrid")
+            diagnostics = payload.get("diagnostics", False)
+            if not isinstance(diagnostics, bool):
+                raise ValueError("diagnostics 必须是布尔值")
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
-        hits = store.search(
-            query,
-            doc_id=doc_id,
-            limit=limit,
-            kind=kind,
-        )
-        return JSONResponse({"query": query, "count": len(hits), "results": hits})
+        try:
+            response = await run_in_threadpool(
+                runtime.search,
+                query, doc_id=doc_id, limit=limit, kind=kind, mode=mode,
+                diagnostics=diagnostics,
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        hits = response.get("results", response) if isinstance(response, dict) else response
+        payload_out: dict[str, Any] = {"query": query, "count": len(hits), "results": hits}
+        if isinstance(response, dict):
+            payload_out["diagnostics"] = {key: value for key, value in response.items() if key != "results"}
+            if response.get("fallback"):
+                payload_out["warning"] = "embedding_failed_fts_fallback"
+        return JSONResponse(payload_out)
 
     async def index(request: Request) -> JSONResponse:
         """提交路径摄入任务；路径必须位于允许的文档根目录内。"""
@@ -243,12 +299,17 @@ def build_rest_routes(
                 raise ValueError("图片目前只支持 local OCR 后端")
             force = _strict_bool(payload.get("force", False), "force")
             title = _optional_text(payload.get("title"), "title")
+            ocr_mode, ocr_threshold = _ocr_options(payload)
             job_id = job_manager.submit(
                 path,
                 title=title,
                 force=force,
                 backend=backend,
+                ocr=ocr_mode,
+                ocr_min_useful_chars=ocr_threshold,
             )
+        except BackendError as exc:
+            return JSONResponse(exc.to_dict(), status_code=400)
         except (ValueError, RuntimeError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         return JSONResponse(
@@ -285,16 +346,24 @@ def build_rest_routes(
             target.write_bytes(data)
             _validate_source(target, max_pages)
             title = _optional_text(form.get("title"), "title") or Path(original_name).stem
+            ocr_mode, ocr_threshold = _ocr_options(form)
             job_id = job_manager.submit(
                 target,
                 title=title,
                 force=False,
                 backend="local",
                 cleanup_if_skipped=True,
+                ocr=ocr_mode,
+                ocr_min_useful_chars=ocr_threshold,
             )
-        except (ValueError, RuntimeError) as exc:
+        except BackendError as exc:
+            response = JSONResponse(exc.to_dict(), status_code=400)
             target.unlink(missing_ok=True)
-            return JSONResponse({"error": str(exc)}, status_code=400)
+            return response
+        except (ValueError, RuntimeError) as exc:
+            response = JSONResponse({"error": str(exc)}, status_code=400)
+            target.unlink(missing_ok=True)
+            return response
         except OSError as exc:
             target.unlink(missing_ok=True)
             return JSONResponse({"error": f"保存上传文件失败: {exc}"}, status_code=500)
@@ -304,18 +373,56 @@ def build_rest_routes(
         )
 
     async def document_source(request: Request) -> FileResponse | JSONResponse:
-        """返回当前活跃文档的源图片，用于 Web 端 bbox 高亮。"""
+        """返回当前活跃文档的源文件，供 PDF 页面定位或图片高亮使用。"""
         doc_id = request.path_params["doc_id"]
         doc = store.get_document(doc_id)
         if doc is None or doc["status"] != "active":
             return JSONResponse({"error": "文档不存在"}, status_code=404)
-        if doc.get("source_kind") != "image":
-            return JSONResponse({"error": "该文档不是图片"}, status_code=400)
-        source = Path(doc["source"])
-        if not source.is_file():
-            return JSONResponse({"error": "源图片不可用"}, status_code=404)
+        raw_source = doc.get("source")
+        source = Path(raw_source).expanduser() if raw_source else None
+        if source is None or not source.is_file():
+            return JSONResponse({"error": "源文件不可用"}, status_code=404)
+        if doc.get("source_kind") not in {"pdf", "image"}:
+            return JSONResponse({"error": "该文档没有本地源文件"}, status_code=400)
+        try:
+            with source.open("rb") as handle:
+                source_digest = hashlib.sha256()
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    source_digest.update(chunk)
+            source_sha256 = source_digest.hexdigest()
+        except OSError:
+            return JSONResponse({"error": "源文件不可用"}, status_code=404)
+        indexed_sha256 = doc.get("sha256")
+        if not indexed_sha256 or source_sha256 != indexed_sha256:
+            return JSONResponse(
+                {
+                    "error": "源文件内容已变更，请重新索引后再读取",
+                    "reason": "source_changed_since_index",
+                    "doc_id": doc_id,
+                    "indexed_sha256": indexed_sha256,
+                    "source_sha256": source_sha256,
+                },
+                status_code=409,
+            )
         media_type = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
-        return FileResponse(source, media_type=media_type)
+        if doc.get("source_kind") == "pdf":
+            media_type = "application/pdf"
+        return FileResponse(
+            source,
+            media_type=media_type,
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
+
+    async def document_quality(request: Request) -> JSONResponse:
+        """Return a bounded persisted ingestion report without reparsing the source."""
+        doc_id = request.path_params["doc_id"]
+        report = store.get_quality_report(doc_id)
+        if report is None:
+            return JSONResponse({"error": "文档不存在"}, status_code=404)
+        document = store.get_document(doc_id)
+        if document is not None and document["status"] != "active":
+            return JSONResponse({"error": "文档不存在或已失效"}, status_code=404)
+        return JSONResponse(report)
 
     async def job_status(request: Request) -> JSONResponse:
         """查询单个后台任务。"""
@@ -421,11 +528,14 @@ def build_rest_routes(
                 raise ValueError("doc_ids 必须是字符串列表")
             if doc_ids is not None and len(doc_ids) > 20:
                 raise ValueError("doc_ids 最多包含 20 个文档")
-            result = verifier.evidence_bundle(
+            result = await run_in_threadpool(
+                verifier.evidence_bundle,
                 query,
                 doc_ids=doc_ids,
                 top_k=top_k,
                 context_chars=context_chars,
+                retrieval_runtime=runtime,
+                mode=payload.get("mode", "fts"),
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
@@ -481,7 +591,7 @@ def build_rest_routes(
                 "source_kind": doc.get("source_kind", "pdf"),
                 "page_sizes": doc.get("meta", {}).get("page_sizes"),
                 "blocks": [block.to_dict() for block in picked]
-                if doc.get("source_kind") == "image"
+                if doc.get("source_kind") in {"pdf", "image"}
                 else None,
                 "start_page": start_page,
                 "end_page": end_page,
@@ -490,10 +600,57 @@ def build_rest_routes(
             }
         )
 
+    async def embedding_status(_request: Request) -> JSONResponse:
+        return JSONResponse(embeddings.status())
+
+    async def embedding_backfill(request: Request) -> JSONResponse:
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        if not isinstance(payload, dict):
+            return JSONResponse({"error": "请求体必须是 JSON 对象"}, status_code=400)
+        try:
+            force = _strict_bool(payload.get("force", False), "force")
+            retry_failed = _strict_bool(payload.get("retry_failed", False), "retry_failed")
+            raw_ids = payload.get("block_ids")
+            block_ids = None
+            if raw_ids is not None:
+                if not isinstance(raw_ids, list) or not all(
+                    isinstance(value, int) and not isinstance(value, bool) and value > 0
+                    for value in raw_ids
+                ):
+                    raise ValueError("block_ids 必须是正整数列表")
+                block_ids = raw_ids
+            max_batches = payload.get("max_batches")
+            if max_batches is not None and (
+                not isinstance(max_batches, int) or isinstance(max_batches, bool) or max_batches <= 0
+            ):
+                raise ValueError("max_batches 必须是正整数")
+            job_id = embeddings.submit(
+                force=force, retry_failed=retry_failed,
+                block_ids=block_ids, max_batches=max_batches,
+                provider=getattr(runtime, "provider", None),
+            )
+        except (ValueError, RuntimeError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        if job_id == "disabled":
+            return JSONResponse({"status": "disabled", "job_id": None})
+        return JSONResponse({"status": "queued", "job_id": job_id}, status_code=202)
+
+    async def embedding_pause(_request: Request) -> JSONResponse:
+        embeddings.pause()
+        return JSONResponse({"status": "paused"})
+
+    async def embedding_resume(_request: Request) -> JSONResponse:
+        embeddings.resume()
+        return JSONResponse({"status": "resumed"})
+
     return [
         Route("/health", health, methods=["GET"]),
         Route("/documents", documents, methods=["GET"]),
         Route("/documents/{doc_id}/source", document_source, methods=["GET"]),
+        Route("/documents/{doc_id}/quality", document_quality, methods=["GET"]),
         Route("/documents/{doc_id}", delete_document, methods=["DELETE"]),
         Route("/search", search, methods=["POST"]),
         Route("/index", index, methods=["POST"]),
@@ -503,5 +660,9 @@ def build_rest_routes(
         Route("/locate", locate, methods=["POST"]),
         Route("/verify", verify_citation, methods=["POST"]),
         Route("/evidence", evidence_bundle, methods=["POST"]),
+        Route("/embedding/status", embedding_status, methods=["GET"]),
+        Route("/embedding/backfill", embedding_backfill, methods=["POST"]),
+        Route("/embedding/pause", embedding_pause, methods=["POST"]),
+        Route("/embedding/resume", embedding_resume, methods=["POST"]),
         Route("/read", read, methods=["POST"]),
     ]

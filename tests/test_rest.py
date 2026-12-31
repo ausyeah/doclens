@@ -6,13 +6,17 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
 
+from doclens.embedding import EmbeddingConfig, EmbeddingResult
+from doclens.models import Block, ParsedDocument
 from doclens.server import build_http_app
+from doclens.vectors import ModelNamespace, VectorWrite
 
 
 @pytest.fixture()
@@ -160,6 +164,138 @@ def test_search_missing_query(client) -> None:
     """缺少 query 返回 400。"""
     r = client.post("/search", json={})
     assert r.status_code == 400
+
+
+def test_embedding_status_backfill_and_pause_are_explicit(tmp_path: Path) -> None:
+    app = build_http_app(tmp_path / "index.db", allowed_roots=[tmp_path])
+    with TestClient(app) as client:
+        assert client.get("/embedding/status").json()["status"] == "disabled"
+        disabled = client.post("/embedding/backfill", json={})
+        assert disabled.status_code == 200
+        assert disabled.json() == {"status": "disabled", "job_id": None}
+        assert client.post("/embedding/pause").json() == {"status": "paused"}
+        assert client.get("/embedding/status").json()["paused"] is True
+        assert client.post("/embedding/resume").json() == {"status": "resumed"}
+        assert client.get("/embedding/status").json()["paused"] is False
+
+
+class _SyntheticProvider:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+
+    def embed_query(self, text: str) -> EmbeddingResult:
+        if self.fail:
+            raise RuntimeError("synthetic embedding failure")
+        return EmbeddingResult(
+            vectors=[[1.0, 0.0]], provider="local", model_id="synthetic/model",
+            model_revision="r1", dimension=2, normalized=True,
+            prefix_version="raw-v1", chunking_version="synthetic-v1",
+            encoding_version="synthetic-encoding-v1", input_kind="query",
+        )
+
+
+def test_rest_shadow_and_hybrid_return_diagnostics(tmp_path: Path) -> None:
+    text = "public synthetic retrieval evidence"
+    document = ParsedDocument(
+        doc_id="doc", title="doc", markdown=text,
+        blocks=[Block(text=text, page=1, char_start=0, char_end=len(text))],
+        page_count=1,
+    )
+    app = build_http_app(
+        tmp_path / "index.db", allowed_roots=[tmp_path], embedding_config=EmbeddingConfig(
+            provider="local", model="synthetic/model", dimension=2,
+            chunking_version="synthetic-v1", encoding_version="synthetic-encoding-v1",
+        ),
+    )
+    with TestClient(app) as client:
+        app.state.doclens_store.save(document)
+        namespace = ModelNamespace(
+            provider="local", model_id="synthetic/model", model_revision="r1",
+            dimension=2, normalized=True, embedding_version="v1",
+            precision="fp32", prefix_version="raw-v1", normalization_version="l2-v1",
+            chunking_version="synthetic-v1", encoding_version="synthetic-encoding-v1",
+        )
+        app.state.doclens_store.set_embedding_namespace(namespace)
+        app.state.doclens_retrieval.provider = _SyntheticProvider()
+        plain = client.post("/search", json={"query": "synthetic"}).json()
+        block_id = plain["results"][0]["block_id"]
+        app.state.doclens_store.put_embeddings(
+            namespace,
+            [VectorWrite(block_id, app.state.doclens_store.block_content_hashes([block_id])[block_id], [1.0, 0.0])],
+        )
+        for mode in ("shadow", "hybrid"):
+            response = client.post(
+                "/search", json={"query": "synthetic", "mode": mode, "diagnostics": True}
+            )
+            assert response.status_code == 200
+            body = response.json()
+            if mode == "shadow":
+                assert body["results"] == plain["results"]
+            else:
+                assert [hit["block_id"] for hit in body["results"]] == [
+                    hit["block_id"] for hit in plain["results"]
+                ]
+                without_scores = lambda results: [
+                    {key: value for key, value in hit.items() if key != "score"}
+                    for hit in results
+                ]
+                assert without_scores(body["results"]) == without_scores(plain["results"])
+                assert body["results"][0]["score"] != plain["results"][0]["score"]
+            assert body["diagnostics"]["mode"] == mode
+            assert body["diagnostics"]["fallback"] is False
+            assert body["diagnostics"]["dense"][0]["block_id"] == plain["results"][0]["block_id"]
+            assert body["diagnostics"]["fts"] == plain["results"]
+        app.state.doclens_retrieval.provider = _SyntheticProvider(fail=True)
+        failed = client.post(
+            "/search", json={"query": "synthetic", "mode": "hybrid", "diagnostics": True}
+        ).json()
+        assert failed["results"] == plain["results"]
+        assert failed["diagnostics"]["fallback"] is True
+        assert failed["diagnostics"]["error_code"] is None
+        assert failed["warning"] == "embedding_failed_fts_fallback"
+
+
+def test_rest_inference_does_not_block_other_requests(tmp_path: Path) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+
+    class BlockingProvider:
+        def embed_query(self, text: str) -> EmbeddingResult:
+            entered.set()
+            if not release.wait(timeout=5):
+                raise RuntimeError("synthetic inference was not released")
+            return EmbeddingResult(
+                vectors=[[1.0, 0.0]], provider="local", model_id="synthetic/model",
+                model_revision="r1", dimension=2, chunking_version="synthetic-v1",
+                encoding_version="synthetic-encoding-v1", input_kind="query",
+            )
+
+    app = build_http_app(
+        tmp_path / "index.db", allowed_roots=[tmp_path], embedding_config=EmbeddingConfig(
+            provider="local", model="synthetic/model", dimension=2,
+            chunking_version="synthetic-v1", encoding_version="synthetic-encoding-v1",
+        ),
+    )
+    with TestClient(app) as client:
+        app.state.doclens_retrieval.provider = BlockingProvider()
+        errors: list[BaseException] = []
+
+        def search() -> None:
+            try:
+                client.post("/search", json={"query": "synthetic", "mode": "dense"})
+            except BaseException as exc:
+                errors.append(exc)
+
+        thread = threading.Thread(target=search, daemon=True)
+        thread.start()
+        try:
+            assert entered.wait(timeout=2)
+            assert client.get("/health").status_code == 200
+        finally:
+            release.set()
+            thread.join(timeout=5)
+        assert not thread.is_alive()
+        assert not errors
 
 
 def test_search_rejects_invalid_limit(client) -> None:

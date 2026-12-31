@@ -40,6 +40,27 @@ def test_index_then_search(tmp_path: Path, sample_pdf: Path, capsys) -> None:
     assert "federated" in captured.out.lower()
 
 
+def test_embedding_disabled_and_pause_commands(tmp_path: Path, capsys, monkeypatch) -> None:
+    db = str(tmp_path / "i.db")
+    monkeypatch.delenv("DOCLENS_EMBEDDING_PROVIDER", raising=False)
+    assert main(["--db", db, "embedding", "status"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "disabled"
+    assert main(["--db", db, "embedding", "backfill"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "disabled"
+    assert main(["--db", db, "embedding", "pause"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "paused"
+    assert main(["--db", db, "embedding", "status"]) == 0
+    assert json.loads(capsys.readouterr().out)["paused"] is True
+    assert main(["--db", db, "embedding", "resume"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "resumed"
+
+
+def test_dense_cli_returns_explicit_disabled_error(tmp_path: Path, capsys) -> None:
+    db = str(tmp_path / "i.db")
+    assert main(["--db", db, "search", "test", "--mode", "dense", "--json"]) == 2
+    assert "disabled" in capsys.readouterr().err
+
+
 def test_index_json_output(tmp_path: Path, sample_pdf: Path, capsys) -> None:
     """index --json 输出合法 JSON。"""
     db = str(tmp_path / "i.db")

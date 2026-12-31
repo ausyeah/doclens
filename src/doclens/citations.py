@@ -19,6 +19,12 @@ from pathlib import Path
 from typing import Any
 
 from .store import Store
+from .retrieval import reciprocal_rank_fusion
+from .locators import (
+    OCR_CONFIDENCE_WARNING_THRESHOLD,
+    locator_provenance,
+    validate_pdf_locator,
+)
 
 
 _PAGE_TOKEN_RE = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]")
@@ -211,6 +217,10 @@ class CitationVerifier:
                 "char_end": char_end,
                 "heading_path": heading_path,
                 "kind": None,
+                "bbox": None,
+                "confidence": None,
+                "locator": None,
+                "source_kind": None,
                 "status": "unverifiable",
                 "checks": {"document_exists": False},
                 "warnings": ["document_not_found"],
@@ -318,6 +328,19 @@ class CitationVerifier:
         source_kind = doc.get("source_kind") or meta.get("source_kind", "pdf")
         primary_bbox = primary["block"].bbox if primary else None
         primary_confidence = primary["block"].confidence if primary else None
+        primary_locator = primary["block"].locator if primary else None
+        primary_provenance = locator_provenance(primary_locator)
+        is_ocr_pdf_block = source_kind == "pdf" and primary_provenance == "ocr"
+        locator_valid: bool | None = None
+        locator_errors: list[str] = []
+        if primary and primary_locator is not None and source_kind == "pdf":
+            locator_valid, locator_errors = validate_pdf_locator(
+                primary_locator,
+                page=primary["page"],
+                doc_id=doc_id,
+                content_sha256=doc.get("sha256"),
+                page_count=int(doc["page_count"]),
+            )
         bbox_valid: bool | None = None
         if source_kind == "image" and primary:
             page_sizes = meta.get("page_sizes") or {}
@@ -331,6 +354,8 @@ class CitationVerifier:
                 )
             else:
                 bbox_valid = False
+        if locator_valid is not None:
+            bbox_valid = locator_valid
 
         warnings: list[str] = []
         if len(scoped_occurrences) > 1:
@@ -351,6 +376,23 @@ class CitationVerifier:
                 warnings.append("ocr_engine_missing")
             if bbox_valid is False:
                 warnings.append("bbox_invalid")
+        if source_kind == "pdf" and primary_locator is not None:
+            if not locator_valid:
+                warnings.append("locator_invalid")
+            expected_provenance = {
+                "table": {"native_table"},
+                "equation": {"native_equation"},
+                "text": {"native_text", "ocr"},
+            }.get(primary["kind"], set())
+            if primary_provenance not in expected_provenance:
+                warnings.append("locator_provenance_mismatch")
+            if is_ocr_pdf_block:
+                if primary_confidence is None or not 0 <= primary_confidence <= 1:
+                    warnings.append("ocr_confidence_invalid")
+                elif primary_confidence < OCR_CONFIDENCE_WARNING_THRESHOLD:
+                    warnings.append("ocr_low_confidence")
+                if not isinstance(meta.get("ocr"), dict) or not meta["ocr"].get("engine"):
+                    warnings.append("ocr_engine_missing")
 
         page_text_match: bool | None = None
         page_text_coverage: float | None = None
@@ -365,6 +407,8 @@ class CitationVerifier:
             elif source_kind == "image":
                 # 图片没有 PDF 文本层；引用通过源哈希、OCR 块与 bbox 校验。
                 pass
+            elif is_ocr_pdf_block:
+                warnings.append("page_text_check_skipped_for_ocr_block")
             elif primary["kind"] in {"table", "equation"}:
                 warnings.append("page_text_check_skipped_for_structured_block")
             elif resolved_page and page_in_range and source is not None and source_digest:
@@ -404,6 +448,18 @@ class CitationVerifier:
                     "ocr_engine_recorded": bool(ocr_meta.get("engine")),
                 }
             )
+        if source_kind == "pdf" and primary_locator is not None:
+            ocr_meta = meta.get("ocr") if isinstance(meta.get("ocr"), dict) else {}
+            checks.update(
+                {
+                    "locator_valid": locator_valid,
+                    "locator_provenance": primary_provenance,
+                    "ocr_confidence": primary_confidence if is_ocr_pdf_block else None,
+                    "ocr_engine_recorded": bool(ocr_meta.get("engine"))
+                    if is_ocr_pdf_block
+                    else None,
+                }
+            )
 
         fatal = False
         if doc["status"] != "active":
@@ -428,6 +484,14 @@ class CitationVerifier:
             fatal = True
         if source_kind == "image" and not checks["ocr_engine_recorded"]:
             fatal = True
+        if primary_locator is not None and source_kind == "pdf":
+            if locator_valid is False or "locator_provenance_mismatch" in warnings:
+                fatal = True
+            if is_ocr_pdf_block and (
+                not checks["ocr_engine_recorded"]
+                or "ocr_confidence_invalid" in warnings
+            ):
+                fatal = True
 
         if fatal:
             status = "unverifiable"
@@ -450,6 +514,7 @@ class CitationVerifier:
             "kind": resolved_kind,
             "bbox": primary_bbox,
             "confidence": primary_confidence,
+            "locator": primary_locator,
             "source_kind": source_kind,
             "status": status,
             "checks": checks,
@@ -477,6 +542,8 @@ class CitationVerifier:
         doc_ids: list[str] | None = None,
         top_k: int = 5,
         context_chars: int = 120,
+        retrieval_runtime: Any = None,
+        mode: str = "fts",
     ) -> dict[str, Any]:
         """检索并打包一组带自检结果的证据。
 
@@ -494,6 +561,8 @@ class CitationVerifier:
         """
         if not isinstance(query, str) or not query.strip():
             raise ValueError("query 不能为空")
+        if mode not in ("fts", "dense", "shadow", "hybrid"):
+            raise ValueError("mode 必须是 fts、dense、shadow 或 hybrid")
         if not isinstance(top_k, int) or isinstance(top_k, bool) or not 1 <= top_k <= 20:
             raise ValueError("top_k 必须是 1 到 20 之间的整数")
         if (
@@ -513,13 +582,20 @@ class CitationVerifier:
 
         query = query.strip()
         if doc_ids == []:
-            return {
+            result: dict[str, Any] = {
                 "query": query,
                 "count": 0,
                 "summary": {"verified": 0, "warning": 0, "unverifiable": 0},
                 "warnings": [],
                 "evidence": [],
             }
+            if mode != "fts":
+                result["retrieval"] = {
+                    "mode": mode,
+                    "fallback": False,
+                    "diagnostics": [],
+                }
+            return result
 
         warnings: list[str] = []
         if doc_ids is None:
@@ -538,11 +614,36 @@ class CitationVerifier:
                     warnings.append(f"document_inactive:{target}")
 
         hits: list[dict[str, Any]] = []
+        fts_hits: list[dict[str, Any]] = []
+        dense_hits: list[dict[str, Any]] = []
+        diagnostics: list[dict[str, Any]] = []
+        fallback = False
         for target in search_targets:
-            hits.extend(
-                self.store.search(query, doc_id=target, limit=top_k)
+            if retrieval_runtime is None or mode == "fts":
+                hits.extend(self.store.search(query, doc_id=target, limit=top_k))
+                continue
+            candidate_limit = max(20, top_k)
+            response = retrieval_runtime.search(
+                query, doc_id=target, limit=candidate_limit, mode=mode,
+                candidate_limit=candidate_limit,
+                diagnostics=mode in {"shadow", "hybrid"},
             )
-        hits.sort(key=lambda item: float(item.get("score", 0.0)), reverse=True)
+            if mode == "dense":
+                hits.extend(response)
+                continue
+            diagnostics.append(response)
+            fallback = fallback or response["fallback"]
+            hits.extend(response["results"])
+            fts_hits.extend(response.get("fts", []))
+            dense_hits.extend(response.get("dense", []))
+        if mode == "fts":
+            hits.sort(key=lambda item: float(item.get("score", 0.0)), reverse=True)
+        elif mode == "dense":
+            hits.sort(key=lambda item: (-float(item["score"]), item["block_id"]))
+        elif mode == "hybrid" and dense_hits:
+            hits = reciprocal_rank_fusion(fts_hits, dense_hits)
+        else:
+            hits.sort(key=lambda item: float(item.get("score", 0.0)), reverse=True)
         hits = hits[:top_k]
 
         evidence: list[dict[str, Any]] = []
@@ -587,6 +688,7 @@ class CitationVerifier:
                     "text": hit["text"],
                     "bbox": hit.get("bbox"),
                     "confidence": hit.get("confidence"),
+                    "locator": hit.get("locator"),
                     "source_kind": hit.get("source_kind"),
                     "score": hit["score"],
                     "context_before": context_before,
@@ -600,10 +702,17 @@ class CitationVerifier:
                 }
             )
 
-        return {
+        result = {
             "query": query,
             "count": len(evidence),
             "summary": counts,
             "warnings": warnings,
             "evidence": evidence,
         }
+        if mode != "fts":
+            result["retrieval"] = {
+                "mode": mode,
+                "fallback": fallback,
+                "diagnostics": diagnostics,
+            }
+        return result
