@@ -1827,7 +1827,9 @@ img, svg { display: block; }
     box-shadow: none !important;
     backdrop-filter: none !important;
   }
-  .primary-button, .send-button, .skip-link { background: Highlight !important; color: HighlightText !important; border-color: Highlight !important; }
+  /* Chromium paints HighlightText on a Highlight surface as white on white, so the theme pairing
+     is applied directly instead of through the forced colour pipeline. */
+  .primary-button, .send-button, .skip-link { forced-color-adjust: none; background: Highlight !important; color: HighlightText !important; border-color: Highlight !important; }
   .status-badge, .tool-status, .check-icon, .connection-dot, .upload-orb, .summary-chip { border: 1px solid CanvasText !important; color: CanvasText !important; background: Canvas !important; }
   .status-badge::before, .summary-chip::before { background: currentColor !important; }
   .tool-status[data-status="completed"], .check-item[data-result="pass"] .check-icon { border-style: double !important; border-width: 3px !important; }

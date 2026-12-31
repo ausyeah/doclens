@@ -137,19 +137,43 @@ test("the palette stays in the deep blue ice blue neutral family without violet 
   }
 });
 
-test("no colour literal survives outside the token layer", () => {
-  const body = CSS.slice(BODY_START);
-  const forcedStart = body.indexOf("@media (forced-colors: active)");
-  const forcedEnd = body.indexOf("\n}", forcedStart);
+function colourOffenders(source) {
+  const lines = source.split(/\r?\n/);
+  const bodyStart = lines.findIndex((line) => line.includes("/* ---------- 01"));
+  const forcedStart = lines.findIndex((line) => line.includes("@media (forced-colors: active)"));
+  let forcedEnd = -1;
+  if (forcedStart >= 0) {
+    let depth = 0;
+    for (let index = forcedStart; index < lines.length; index += 1) {
+      depth += (lines[index].match(/\{/g) || []).length - (lines[index].match(/\}/g) || []).length;
+      if (index > forcedStart && depth <= 0) {
+        forcedEnd = index;
+        break;
+      }
+    }
+    if (forcedEnd < 0) forcedEnd = lines.length - 1;
+  }
   const offenders = [];
-  for (const [index, line] of body.split(/\r?\n/).entries()) {
-    const offset = body.split(/\r?\n/).slice(0, index).join("\n").length;
-    if (forcedStart >= 0 && offset >= forcedStart && offset <= forcedEnd) continue;
+  for (let index = Math.max(bodyStart, 0); index < lines.length; index += 1) {
+    if (forcedStart >= 0 && index >= forcedStart && index <= forcedEnd) continue;
+    const line = lines[index];
     if (/mask-image/.test(line)) continue;
     const matches = line.match(/#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)/g);
-    if (matches) offenders.push(`line ${BODY_START + index + 1}: ${matches.join(", ")}`);
+    if (matches) offenders.push(`line ${index + 1}: ${matches.join(", ")}`);
   }
-  assert.deepEqual(offenders, [], `colour literals must live in the token layer: ${offenders.join(" | ")}`);
+  return offenders;
+}
+
+test("no colour literal survives outside the token layer", () => {
+  assert.deepEqual(colourOffenders(CSS), [], "colour literals must live in the token layer");
+});
+
+test("the colour audit reports the same offenders on a CRLF checkout", () => {
+  assert.deepEqual(
+    colourOffenders(CSS.replace(/\r?\n/g, "\r\n")),
+    colourOffenders(CSS),
+    "the audit must not depend on the checkout line endings",
+  );
 });
 
 test("motion budget keeps ambient work bounded and blur layers limited", () => {
@@ -170,6 +194,26 @@ test("motion budget keeps ambient work bounded and blur layers limited", () => {
   );
   assert.doesNotMatch(HTML, /https?:\/\/(?!127\.0\.0\.1)/, "no remote resource may be referenced");
   assert.doesNotMatch(HTML, /fonts\.googleapis|fonts\.gstatic/, "no external font may be loaded");
+});
+
+test("forced colors keep the primary action legible", () => {
+  const start = CSS.indexOf("@media (forced-colors: active)");
+  assert.ok(start >= 0, "the stylesheet must ship a forced colors block");
+  const block = CSS.slice(start);
+  const rules = block.match(/[^{}]+\{[^{}]*\}/g) || [];
+  const offenders = rules.filter(
+    (rule) => /color:\s*HighlightText/.test(rule) && !/forced-color-adjust:\s*none/.test(rule),
+  );
+  assert.deepEqual(
+    offenders,
+    [],
+    "HighlightText text must opt out of the forced colour pipeline, otherwise Chromium paints it white on white",
+  );
+  assert.match(
+    block,
+    /\.primary-button, \.send-button, \.skip-link \{[^}]*forced-color-adjust: none;[^}]*background: Highlight !important;/,
+    "the primary action keeps the system highlight pairing",
+  );
 });
 
 test("the console shell keeps its five layer structure in the markup", () => {
