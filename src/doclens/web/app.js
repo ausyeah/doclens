@@ -48,9 +48,12 @@ const toolSnapshots = new WeakMap();
 const evidenceSnapshots = new WeakMap();
 let scopeSnapshot = "";
 const metricAnimations = new Map();
-const ambientAnimations = [];
 const copyFeedbackTimers = new Map();
 let uploadOrbAnimation = null;
+let entranceTimer = null;
+let pointerFrame = false;
+let pointerTarget = null;
+let pointerIdleTimer = null;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -271,6 +274,7 @@ function renderConversations() {
     const remove = item.querySelector(".conversation-delete");
     setText(button, conversation.title || "新检索");
     button.title = conversation.title || "新检索";
+    syncTruncation(button);
     if (conversation.id === state.activeConversationId) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
     remove.setAttribute("aria-label", `删除检索记录：${conversation.title || "新检索"}`);
@@ -281,6 +285,15 @@ function renderConversations() {
 
 function setText(node, text) {
   if (node && node.textContent !== String(text)) node.textContent = String(text);
+}
+
+/* Long titles are cut by the layout, not by a stored ellipsis character: the
+   flag lets the stylesheet fade the last glyphs out instead of showing a
+   bare "…". */
+function syncTruncation(node) {
+  if (!node || typeof node.scrollWidth !== "number" || typeof node.clientWidth !== "number") return;
+  if (node.scrollWidth > node.clientWidth + 1) node.dataset.truncated = "true";
+  else delete node.dataset.truncated;
 }
 
 function formatMetricValue(value) {
@@ -334,73 +347,46 @@ function renderMetrics() {
 
 function prepareHeroTitle() {
   const title = $("#empty-title");
-  if (!title || title.dataset.split === "true") return;
-  const parts = [];
-  for (const node of [...title.childNodes]) {
-    if (node.nodeType === 1 && node.tagName === "BR") parts.push({ br: true });
-    else if (node.nodeType === 1) parts.push({ text: node.textContent, gradient: true });
-    else if (node.nodeType === 3) parts.push({ text: node.textContent, gradient: false });
-  }
-  const label = title.textContent.replace(/\s+/g, " ").trim();
-  title.replaceChildren();
-  let index = 0;
-  for (const part of parts) {
-    if (part.br) {
-      title.append(document.createElement("br"));
-      continue;
-    }
-    for (const character of [...part.text]) {
-      if (character === "\n") continue;
-      const span = el("span", `hero-char${part.gradient ? " hero-gradient" : ""}`);
-      span.textContent = character === " " ? "\u00a0" : character;
-      span.style.setProperty("--char-index", String(index));
-      index += 1;
-      title.append(span);
-    }
-  }
-  title.dataset.split = "true";
-  title.setAttribute("aria-label", label);
+  if (!title || title.dataset.prepared === "true") return;
+  title.setAttribute("aria-label", title.textContent.replace(/\s+/g, " ").trim());
+  title.dataset.prepared = "true";
 }
 
-function stopAmbientMotion(reset = true) {
-  for (const animation of ambientAnimations) animation.cancel?.();
-  ambientAnimations.length = 0;
-  if (!reset) return;
-  for (const orb of $$(".ambient-orb")) {
-    orb.style.transform = "none";
-    orb.style.opacity = "";
-  }
-  const aura = $(".prism-aura");
-  if (aura) {
-    aura.style.transform = "none";
-    aura.style.opacity = "";
+/* Pointer halo: a single local glow follows the cursor. The position is written
+   to CSS variables inside one rAF-throttled callback, so a still page costs no
+   frames and reduced-motion / forced-colors switch the layer off entirely. */
+function stopPointerHalo() {
+  const halo = $("#pointer-halo");
+  if (halo) delete halo.dataset.active;
+  pointerTarget = null;
+  if (pointerIdleTimer) {
+    clearTimeout(pointerIdleTimer);
+    pointerIdleTimer = null;
   }
 }
 
-function startAmbientMotion() {
-  stopAmbientMotion(false);
+function applyPointerHalo() {
+  pointerFrame = false;
+  const halo = $("#pointer-halo");
+  const target = pointerTarget;
+  pointerTarget = null;
+  if (!halo || !target || motionSuppressed()) return;
+  halo.style.setProperty("--pointer-x", `${target.x}px`);
+  halo.style.setProperty("--pointer-y", `${target.y}px`);
+  halo.dataset.active = "true";
+  if (pointerIdleTimer) clearTimeout(pointerIdleTimer);
+  pointerIdleTimer = setTimeout(() => {
+    pointerIdleTimer = null;
+    if (halo.isConnected) delete halo.dataset.active;
+  }, 1600);
+}
+
+function trackPointer(event) {
   if (motionSuppressed()) return;
-  const orbs = $$(".ambient-orb");
-  orbs.forEach((orb, index) => {
-    if (typeof orb.animate !== "function") return;
-    const animation = orb.animate([
-      { transform: "translate3d(0, 0, 0) scale(1)", opacity: 0.8 },
-      { transform: `translate3d(${index % 2 === 0 ? "5%" : "-4%"}, ${index % 2 === 0 ? "-4%" : "5%"}, 0) scale(1.12)`, opacity: 1 },
-    ], {
-      duration: 52000 + index * 8000,
-      direction: "alternate",
-      iterations: Infinity,
-      easing: "ease-in-out",
-    });
-    ambientAnimations.push(animation);
-  });
-  const aura = $(".prism-aura");
-  if (aura && typeof aura.animate === "function") {
-    ambientAnimations.push(aura.animate([
-      { transform: "scale(0.96) rotate(0deg)", opacity: 0.65 },
-      { transform: "scale(1.05) rotate(8deg)", opacity: 1 },
-    ], { duration: 24000, direction: "alternate", iterations: Infinity, easing: "ease-in-out" }));
-  }
+  pointerTarget = { x: event.clientX, y: event.clientY };
+  if (pointerFrame) return;
+  pointerFrame = true;
+  requestAnimationFrame(applyPointerHalo);
 }
 
 function setCopyFeedback(evidenceKey, stateName) {
@@ -649,7 +635,9 @@ function renderScope() {
 function renderHeader() {
   const conversation = activeConversation();
   const view = documentLibraryView(state);
-  setText($("#chat-title"), conversation?.title || "新检索");
+  const title = $("#chat-title");
+  setText(title, conversation?.title || "新检索");
+  syncTruncation(title);
   setText($("#chat-subtitle"), state.documents.length
     ? `${state.documents.length} 篇文档 · 本地索引 · 证据检索`
     : "本地索引 · 证据检索");
@@ -756,12 +744,17 @@ function renderMessages() {
     state.emptyEntrancePlayed = true;
     emptyState.dataset.entrance = "play";
     const title = emptyState.querySelector("h2");
-    const clearEntrance = () => {
+    const clearEntrance = (event) => {
+      if (event?.animationName && event.animationName !== "empty-title-in") return;
       delete emptyState.dataset.entrance;
       title?.removeEventListener?.("animationend", clearEntrance);
+      if (entranceTimer) {
+        clearTimeout(entranceTimer);
+        entranceTimer = null;
+      }
     };
-    title?.addEventListener?.("animationend", clearEntrance, { once: true });
-    setTimeout(clearEntrance, 400);
+    title?.addEventListener?.("animationend", clearEntrance);
+    entranceTimer = setTimeout(clearEntrance, 700);
   }
 
   for (const message of messages) {
@@ -889,7 +882,7 @@ function addMessage(role, content, extra = {}) {
   conversation.messages.push(message);
   conversation.updatedAt = Date.now();
   if (role === "user" && (conversation.title === "新检索" || conversation.title === "新对话" || !conversation.title)) {
-    conversation.title = content.slice(0, 30) + (content.length > 30 ? "…" : "");
+    conversation.title = content;
   }
   saveConversations();
   renderAll();
@@ -942,8 +935,13 @@ async function api(path, options = {}) {
 }
 
 function updateSendButton() {
-  $("#send-button").disabled = state.sending;
-  $("#send-button").textContent = state.sending ? "检索中…" : "检索↗";
+  const send = $("#send-button");
+  send.disabled = state.sending;
+  if (state.sending) send.dataset.state = "busy";
+  else delete send.dataset.state;
+  const sendLabel = send.querySelector?.(".send-label");
+  if (sendLabel) setText(sendLabel, state.sending ? "检索中" : "检索");
+  else setText(send, state.sending ? "检索中…" : "检索↗");
   $("#chat-input").readOnly = state.sending;
   $("#chat-input").setAttribute("aria-disabled", String(state.sending));
   $("#composer").setAttribute("aria-busy", String(state.sending));
@@ -963,7 +961,7 @@ async function sendMessage(rawQuery) {
   const conversation = ensureConversation();
   const sequence = ++state.searchSequence;
   if (conversation.title === "新检索" || conversation.title === "新对话" || !conversation.title) {
-    conversation.title = query.slice(0, 30) + (query.length > 30 ? "…" : "");
+    conversation.title = query;
   }
   state.sending = true;
   updateSendButton();
@@ -1322,12 +1320,6 @@ function openInspector(evidence, opener = document.activeElement) {
   renderInspector();
   syncOverlayAccessibility();
   $("#close-inspector").focus();
-  if (wasHidden) {
-    playMotion($("#inspector"), [
-      { opacity: 0, transform: "translateX(12px)" },
-      { opacity: 1, transform: "translateX(0)" },
-    ], { duration: 180 });
-  }
 }
 
 function closeInspector(restoreFocus = true) {
@@ -1383,7 +1375,7 @@ function syncMotionPreference(reduced = motionMedia?.matches || false, forced = 
     for (const [key, value] of Object.entries(state.metricValues)) {
       for (const node of $$(`[data-metric="${key}"]`)) setText(node, formatMetricValue(value));
     }
-    stopAmbientMotion();
+    stopPointerHalo();
     if (uploadOrbAnimation) {
       uploadOrbAnimation.cancel?.();
       uploadOrbAnimation = null;
@@ -1391,7 +1383,6 @@ function syncMotionPreference(reduced = motionMedia?.matches || false, forced = 
     syncUploadOrb(state.uploadPhase);
     return;
   }
-  startAmbientMotion();
   syncUploadOrb(state.uploadPhase);
 }
 
@@ -1950,7 +1941,7 @@ function openPdfLocatorFallback(evidence, invoker, error) {
 function applyTheme() {
   document.documentElement.dataset.theme = state.theme;
   localStorage.setItem(THEME_KEY, state.theme);
-  const themeColor = state.theme === "dark" ? "#07080d" : "#f2efe9";
+  const themeColor = state.theme === "dark" ? "#0a0d14" : "#f2f5f9";
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", themeColor);
 }
 
@@ -2084,16 +2075,16 @@ function bindEvents() {
 
   window.addEventListener("resize", () => {
     syncOverlayAccessibility();
+    syncTruncation($("#chat-title"));
+    for (const button of $$(".conversation-button")) syncTruncation(button);
   });
+  window.addEventListener("pointermove", trackPointer, { passive: true });
+  window.addEventListener("blur", stopPointerHalo);
   window.addEventListener("beforeunload", saveConversations);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
       refreshHealth();
       refreshDocuments();
-    }
-    for (const animation of ambientAnimations) {
-      if (document.hidden) animation.pause?.();
-      else animation.play?.();
     }
   });
 }

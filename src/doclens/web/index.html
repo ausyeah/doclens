@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" content="#07080d">
-  <title>DocLens · 流动玻璃证据工作台</title>
+  <meta name="theme-color" content="#0a0d14">
+  <title>DocLens · 证据控制台</title>
   <link rel="icon" href="/ui/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/ui/styles.css">
   <script src="/ui/app.js" defer></script>
@@ -14,10 +14,13 @@
   <a class="skip-link" href="#chat-input">跳到输入框</a>
 
   <div class="ambient" id="ambient" aria-hidden="true">
-    <span class="ambient-orb ambient-orb-teal"></span>
-    <span class="ambient-orb ambient-orb-lavender"></span>
-    <span class="ambient-orb ambient-orb-coral"></span>
-    <span class="ambient-grain"></span>
+    <span class="ambient-grid"></span>
+    <span class="ambient-dots"></span>
+    <span class="ambient-arc ambient-arc-a"></span>
+    <span class="ambient-arc ambient-arc-b"></span>
+    <span class="ambient-arc ambient-arc-c"></span>
+    <span class="ambient-arc ambient-arc-d"></span>
+    <span class="pointer-halo" id="pointer-halo"></span>
   </div>
 
   <div class="app-shell" id="app-shell">
@@ -29,7 +32,7 @@
         </span>
         <div class="brand-copy">
           <span class="brand-name">DocLens</span>
-          <span class="brand-tag">Prismatic evidence workspace</span>
+          <span class="brand-tag">Evidence console</span>
         </div>
         <span class="version-pill">0.3</span>
       </header>
@@ -113,8 +116,8 @@
           <div class="hero-grid">
             <div class="hero-copy">
               <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>DOCLENS / EVIDENCE WORKSPACE</p>
-              <h2 class="hero-title" id="empty-title">让每一句结论，<br><span class="hero-gradient">都有原文可循。</span></h2>
-              <p class="empty-description">输入关键词或问题，DocLens 在本地索引中召回原文，并返回页码、字符区间、引用标识与确定性校验结果。这里不调用 LLM 生成回答。</p>
+              <h2 class="hero-title" id="empty-title">让每一句结论，<br><span class="hero-marked">都有原文可循。</span></h2>
+              <p class="hero-description">输入关键词或问题，DocLens 在本地索引中召回原文，并返回页码、字符区间、引用标识与确定性校验结果。这里不调用 LLM 生成回答。</p>
               <div class="hero-actions">
                 <button class="primary-button hero-button" id="hero-upload" type="button">
                   <span class="button-glyph" aria-hidden="true">
@@ -125,15 +128,18 @@
                 <button class="secondary-button hero-button" id="hero-focus" type="button">开始检索 <span aria-hidden="true">↗</span></button>
               </div>
             </div>
-            <div class="prism-scene" aria-hidden="true">
-              <span class="prism-aura"></span>
-              <span class="prism-ring prism-ring-one"></span>
-              <span class="prism-ring prism-ring-two"></span>
-              <span class="prism-ring prism-ring-three"></span>
-              <span class="prism-core"><span class="prism-core-inner"></span></span>
-              <span class="prism-chip prism-chip-a">PDF</span>
-              <span class="prism-chip prism-chip-b">OCR</span>
-              <span class="prism-chip prism-chip-c">CITATION</span>
+            <div class="hero-reticle" aria-hidden="true">
+              <span class="reticle-ring reticle-ring-outer"></span>
+              <span class="reticle-ring reticle-ring-mid"></span>
+              <span class="reticle-ring reticle-ring-inner"></span>
+              <span class="reticle-cross reticle-cross-h"></span>
+              <span class="reticle-cross reticle-cross-v"></span>
+              <span class="reticle-core"></span>
+              <span class="reticle-tick reticle-tick-a"></span>
+              <span class="reticle-tick reticle-tick-b"></span>
+              <span class="reticle-tag reticle-tag-a">PDF</span>
+              <span class="reticle-tag reticle-tag-b">OCR</span>
+              <span class="reticle-tag reticle-tag-c">CITATION</span>
             </div>
           </div>
           <div class="suggestion-grid" aria-label="示例检索">
@@ -185,7 +191,7 @@
             </div>
             <div class="composer-right">
               <span class="composer-hint" id="composer-help">Enter 检索 · Shift+Enter 换行</span>
-              <button class="send-button" id="send-button" type="submit">检索 <span class="send-glyph" aria-hidden="true">↗</span></button>
+              <button class="send-button" id="send-button" type="submit"><span class="send-label">检索</span><span class="send-glyph" aria-hidden="true">↗</span></button>
             </div>
           </div>
         </form>
@@ -222,7 +228,6 @@
       </header>
       <p class="dialog-description" id="upload-description" tabindex="-1">PDF 直接索引；图片会自动识别，只有文字图片进入文档库，非文字图片自动跳过。文件只进入这台机器。关闭窗口不会取消已经开始的后台处理。</p>
       <label class="file-drop" for="file-input">
-        <span class="file-drop-orbit" aria-hidden="true"></span>
         <span class="file-drop-icon" aria-hidden="true">PDF / IMG</span>
         <strong>选择 PDF 或文字图片</strong>
         <span>或把文件拖到这里</span>
