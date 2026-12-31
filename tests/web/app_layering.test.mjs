@@ -164,4 +164,3 @@ test("the truncation fade is measured on an attached row", () => {
   assert.ok(insert < measure, "a detached row reports zero widths, so the fade would never appear");
   assert.match(APP, /new ResizeObserver\(/, "the fade has to follow the rail width");
 });
-
