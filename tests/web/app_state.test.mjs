@@ -275,7 +275,16 @@ function makeHarness({ conversations = [] } = {}) {
   const window = new Element("window");
   window.innerWidth = 1440;
   window.innerHeight = 900;
-  window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  window.matchMedia = (query) => {
+    const max = /max-width:\s*([\d.]+)px/.exec(query);
+    const min = /min-width:\s*([\d.]+)px/.exec(query);
+    if (!max && !min) return { matches: false, addEventListener() {}, removeEventListener() {} };
+    return {
+      matches: (!max || window.innerWidth <= Number(max[1])) && (!min || window.innerWidth >= Number(min[1])),
+      addEventListener() {},
+      removeEventListener() {},
+    };
+  };
   window.confirm = () => true;
   const context = vm.createContext({
     document,

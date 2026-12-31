@@ -274,11 +274,13 @@ function renderConversations() {
     const remove = item.querySelector(".conversation-delete");
     setText(button, conversation.title || "新检索");
     button.title = conversation.title || "新检索";
-    syncTruncation(button);
     if (conversation.id === state.activeConversationId) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
     remove.setAttribute("aria-label", `删除检索记录：${conversation.title || "新检索"}`);
     if (list.children[index] !== item) list.insertBefore(item, list.children[index] || null);
+    /* Measured after the row is in the document: a detached node reports zero
+       widths, so the fade would be missing on the first paint. */
+    syncTruncation(button);
   }
   for (const [id, item] of existing) if (!seen.has(id)) item.remove();
 }
@@ -294,6 +296,17 @@ function syncTruncation(node) {
   if (!node || typeof node.scrollWidth !== "number" || typeof node.clientWidth !== "number") return;
   if (node.scrollWidth > node.clientWidth + 1) node.dataset.truncated = "true";
   else delete node.dataset.truncated;
+}
+
+/* The fade depends on a measured width, so it has to follow the rail: the
+   observer re-measures the rows whenever the rail is resized or the drawer
+   is toggled, which keeps the first paint and a later resize identical. */
+function observeTruncation(root) {
+  if (!root || typeof ResizeObserver !== "function") return;
+  const observer = new ResizeObserver(() => {
+    for (const node of $$(".conversation-button", root)) syncTruncation(node);
+  });
+  observer.observe(root);
 }
 
 function formatMetricValue(value) {
@@ -1224,8 +1237,33 @@ function setSelectedFile(file) {
   }
 }
 
-function overlayLayout(width = window.innerWidth) {
-  return { inspector: width <= 1179, sidebar: width <= 900 };
+/* One breakpoint, two sides. The stylesheet turns the inspector into a
+   drawer at `@media (max-width: 1179px)`; the script asks the browser the
+   same question with the same query, so a scaled display or a fractional
+   viewport can never end up drawn as a drawer while the semantics still say
+   "panel". The numeric form stays available for the tests. */
+const INSPECTOR_DRAWER_MAX_WIDTH = 1179;
+const SIDEBAR_DRAWER_MAX_WIDTH = 900;
+const INSPECTOR_DRAWER_QUERY = `(max-width: ${INSPECTOR_DRAWER_MAX_WIDTH}px)`;
+const SIDEBAR_DRAWER_QUERY = `(max-width: ${SIDEBAR_DRAWER_MAX_WIDTH}px)`;
+
+function viewportWidth() {
+  const visual = window.visualViewport;
+  if (visual && typeof visual.width === "number" && visual.width > 0) return visual.width;
+  return window.innerWidth;
+}
+
+function overlayLayout(width) {
+  if (typeof width !== "number") {
+    return {
+      inspector: window.matchMedia(INSPECTOR_DRAWER_QUERY).matches,
+      sidebar: window.matchMedia(SIDEBAR_DRAWER_QUERY).matches,
+    };
+  }
+  return {
+    inspector: width <= INSPECTOR_DRAWER_MAX_WIDTH,
+    sidebar: width <= SIDEBAR_DRAWER_MAX_WIDTH,
+  };
 }
 
 function syncOverlayAccessibility() {
@@ -1282,7 +1320,7 @@ function syncOverlayAccessibility() {
       else $("#inspector-toggle").focus();
     }
   }
-  state.viewportWidth = window.innerWidth;
+  state.viewportWidth = viewportWidth();
 }
 
 function focusableElements(root) {
@@ -1978,7 +2016,7 @@ function closeSidebar(restoreFocus = true) {
   $("#mobile-backdrop").hidden = true;
   $("#menu-button").setAttribute("aria-expanded", "false");
   syncSidebarAccessibility();
-  if (wasOpen && restoreFocus && window.innerWidth <= 900) {
+  if (wasOpen && restoreFocus && overlayLayout().sidebar) {
     if (!$("#inspector").hidden && overlayLayout().inspector) $("#close-inspector").focus();
     else $("#menu-button").focus();
   }
@@ -2101,6 +2139,7 @@ async function init() {
   saveConversations();
   prepareHeroTitle();
   bindEvents();
+  observeTruncation($("#conversation-list"));
   syncSidebarAccessibility();
   renderAll();
   resizeTextarea();

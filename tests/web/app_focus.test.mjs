@@ -292,7 +292,20 @@ function makeHarness({ conversations = [], width = 1440 } = {}) {
   const window = new Element("window");
   window.innerWidth = width;
   window.innerHeight = 900;
-  window.matchMedia = (query) => query.includes("forced-colors") ? forcedColorsMedia : media;
+  /* The script asks the browser the same width questions the stylesheet
+     asks, so the mock answers them from the viewport under test. */
+  window.matchMedia = (query) => {
+    if (query.includes("forced-colors")) return forcedColorsMedia;
+    const max = /max-width:\s*([\d.]+)px/.exec(query);
+    const min = /min-width:\s*([\d.]+)px/.exec(query);
+    if (!max && !min) return media;
+    const current = window.innerWidth;
+    return {
+      matches: (!max || current <= Number(max[1])) && (!min || current >= Number(min[1])),
+      addEventListener() {},
+      removeEventListener() {},
+    };
+  };
   window.confirm = () => true;
   const context = vm.createContext({
     document,

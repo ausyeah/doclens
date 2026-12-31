@@ -176,7 +176,10 @@ test("the colour audit reports the same offenders on a CRLF checkout", () => {
   );
 });
 
-test("motion budget keeps ambient work bounded and blur layers limited", () => {
+/* Source level contract only: it proves what the stylesheet declares, not
+   what a browser paints. The rendered behaviour is checked in the Edge
+   harness and reported with the screenshots. */
+test("the stylesheet declares a bounded motion budget and few blur layers", () => {
   assert.doesNotMatch(CSS, /animation[^;}]*infinite/);
   const blurLayers = (CSS.match(/^\s*backdrop-filter:\s*blur\(/gm) || []).length;
   assert.ok(blurLayers <= 3, `backdrop-filter must stay limited to chrome layers, found ${blurLayers}`);
@@ -216,7 +219,7 @@ test("forced colors keep the primary action legible", () => {
   );
 });
 
-test("the console shell keeps its five layer structure in the markup", () => {
+test("the console shell declares its five layer structure in the markup", () => {
   for (const className of [
     "ambient-grid", "ambient-dots", "ambient-arc", "pointer-halo",
     "brand-mark", "hero-reticle", "reticle-ring", "reticle-core", "hero-marked",
@@ -231,7 +234,7 @@ test("the console shell keeps its five layer structure in the markup", () => {
   assert.match(HTML, /class="send-button" id="send-button"[^>]*>\s*<span class="send-label">/);
 });
 
-test("titles stay full text and truncation is a layout concern", () => {
+test("the script keeps titles in full text and leaves truncation to the layout", () => {
   assert.doesNotMatch(APP, /conversation\.title\s*=\s*[^;]*\u2026/, "titles must not embed an ellipsis character");
   assert.doesNotMatch(APP, /\.slice\(0,\s*\d+\)\s*\+\s*\(.*\u2026/, "titles must not be pre-trimmed with an ellipsis");
   assert.match(APP, /function syncTruncation\(node\)/);

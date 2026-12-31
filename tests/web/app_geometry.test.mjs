@@ -68,7 +68,7 @@ test("narrow row actions do not overlap and new chat reaches 44 pixels", () => {
   assert.match(narrow, /\.conversation-delete, \.document-delete\s*\{[^}]*position:\s*static/);
 });
 
-test("glass is support-gated and limited to chrome with opaque fallbacks", () => {
+test("glass is support-gated and stays off the workspace header", () => {
   assert.match(CSS, /@supports\s*\(\(backdrop-filter:\s*blur\(/);
   assert.match(block(CSS, ".topbar"), /background:\s*var\(--canvas\)/);
   assert.doesNotMatch(block(CSS, ".pdf-viewer"), /backdrop-filter/);
@@ -78,8 +78,12 @@ test("glass is support-gated and limited to chrome with opaque fallbacks", () =>
   const supportStart = CSS.indexOf("@supports ((backdrop-filter:");
   const supportBlock = CSS.slice(supportStart, CSS.indexOf("\n}", supportStart) + 2);
   const selectors = [...supportBlock.matchAll(/(?:^|\n)\s*([^@{}\n]+)\s*\{/g)].map((match) => match[1].trim());
-  assert.ok(selectors.length >= 3);
-  assert.ok(selectors.every((selector) => [".topbar", ".sidebar-footer", ".toast"].includes(selector)));
+  assert.ok(selectors.length >= 2);
+  assert.ok(
+    selectors.every((selector) => [".sidebar-footer", ".toast"].includes(selector)),
+    "only the small chrome surfaces may be frosted",
+  );
+  assert.doesNotMatch(supportBlock, /\.topbar/, "the header stays opaque so no structure crosses the title");
 });
 
 test("text and primary action contrast pass in both themes", () => {

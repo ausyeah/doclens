@@ -33,6 +33,14 @@
   --hairline: rgb(148 176 220 / 0.13);
   --hairline-strong: rgb(148 176 220 / 0.24);
 
+  /* Geometry layer: the background structure that sits under the content.
+     Deliberately kept out of the hairline scale so the structure can be
+     tuned without touching component borders. */
+  --geo-line: rgb(122 164 232 / 0.085);
+  --geo-dot: rgb(122 164 232 / 0.16);
+  --geo-arc: rgb(122 164 232 / 0.11);
+  --halo-tint: rgb(63 140 255 / 0.20);
+
   /* Text: four levels, all AA on every surface above */
   --text: #e9eef8;
   --text-soft: #b9c5d9;
@@ -141,6 +149,10 @@
   --hairline-soft: rgb(14 32 62 / 0.07);
   --hairline: rgb(14 32 62 / 0.14);
   --hairline-strong: rgb(14 32 62 / 0.26);
+  --geo-line: rgb(18 44 92 / 0.085);
+  --geo-dot: rgb(18 44 92 / 0.13);
+  --geo-arc: rgb(18 44 92 / 0.09);
+  --halo-tint: rgb(30 95 214 / 0.13);
   --text: #0d1420;
   --text-soft: #2f3c52;
   --muted: #515e75;
@@ -237,6 +249,11 @@ img, svg { display: block; }
 
 /* ---------- 02  Geometry layer ---------- */
 
+/* The geometry layer is the bottom of the stack (--z-ground): a fixed
+   sibling of the app shell, so the shell and the main column stay
+   transparent and the structure reads through the workspace. Only the
+   surfaces that have to occlude content (rail, header, inspector, composer)
+   paint an opaque fill, so no line ever crosses running text. */
 .ambient {
   position: fixed;
   inset: 0;
@@ -248,41 +265,40 @@ img, svg { display: block; }
   position: absolute;
   inset: 0;
   background-image:
-    linear-gradient(to right, var(--hairline-soft) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--hairline-soft) 1px, transparent 1px);
+    linear-gradient(to right, var(--geo-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--geo-line) 1px, transparent 1px);
   background-size: var(--grid-pitch) var(--grid-pitch);
-  -webkit-mask-image: radial-gradient(ellipse 120% 82% at 52% 0%, #000 12%, transparent 76%);
-  mask-image: radial-gradient(ellipse 120% 82% at 52% 0%, #000 12%, transparent 76%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / 0.5) 34%, transparent 68%);
+  mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / 0.5) 34%, transparent 68%);
 }
 .ambient-dots {
   position: absolute;
   inset: 0;
-  background-image: radial-gradient(circle at 1px 1px, var(--hairline) 1px, transparent 1.3px);
+  background-image: radial-gradient(circle at 1px 1px, var(--geo-dot) 1px, transparent 1.3px);
   background-size: var(--dot-pitch) var(--dot-pitch);
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, transparent 58%);
-  mask-image: linear-gradient(to bottom, #000 0%, transparent 58%);
-  opacity: 0.55;
+  -webkit-mask-image: radial-gradient(ellipse 66% 52% at 86% 82%, #000 0%, rgb(0 0 0 / 0.45) 42%, transparent 84%);
+  mask-image: radial-gradient(ellipse 66% 52% at 86% 82%, #000 0%, rgb(0 0 0 / 0.45) 42%, transparent 84%);
 }
 .ambient-arc {
   position: absolute;
-  border: 1px solid var(--hairline-soft);
+  border: 1px solid var(--geo-arc);
   border-radius: 50%;
 }
-.ambient-arc-a { inline-size: 720px; block-size: 720px; inset-block-start: -430px; inset-inline-end: -190px; }
-.ambient-arc-b { inline-size: 1140px; block-size: 1140px; inset-block-start: -640px; inset-inline-end: -400px; }
-.ambient-arc-c { inline-size: 1620px; block-size: 1620px; inset-block-start: -880px; inset-inline-end: -640px; }
+.ambient-arc-a { inline-size: 640px; block-size: 640px; inset-block-start: -320px; inset-inline-end: -320px; }
+.ambient-arc-b { inline-size: 960px; block-size: 960px; inset-block-start: -480px; inset-inline-end: -480px; }
+.ambient-arc-c { inline-size: 1360px; block-size: 1360px; inset-block-start: -680px; inset-inline-end: -680px; }
 .ambient-arc-d {
-  inline-size: 520px;
-  block-size: 520px;
-  inset-block-end: -300px;
-  inset-inline-start: -220px;
+  inline-size: 760px;
+  block-size: 760px;
+  inset-block-end: -420px;
+  inset-inline-start: calc(var(--rail-width) - 380px);
   border-color: var(--accent-line);
-  opacity: 0.35;
+  opacity: 0.28;
 }
 .pointer-halo {
   position: absolute;
   inset: 0;
-  background: radial-gradient(460px circle at var(--pointer-x, 50%) var(--pointer-y, 24%), var(--accent-wash), transparent 66%);
+  background: radial-gradient(460px circle at var(--pointer-x, 50%) var(--pointer-y, 24%), var(--halo-tint), transparent 66%);
   opacity: 0;
   transition: opacity var(--duration-slow) var(--ease-out);
 }
@@ -298,7 +314,8 @@ img, svg { display: block; }
   grid-template-areas: "sidebar main inspector";
   block-size: 100dvh;
   overflow: clip;
-  background: var(--canvas);
+  /* Transparent on purpose: the shell only frames the workspace so the
+     geometry layer below (--z-ground) stays visible. */
   transition: grid-template-columns var(--duration-slow) var(--ease-out);
 }
 .app-shell[data-inspector="open"] {
@@ -668,7 +685,6 @@ img, svg { display: block; }
   min-inline-size: 0;
   min-block-size: 0;
   overflow: clip;
-  background: var(--canvas);
 }
 .topbar {
   position: relative;
@@ -679,6 +695,12 @@ img, svg { display: block; }
   min-block-size: 64px;
   padding: var(--space-3) var(--gutter);
   border-block-end: 1px solid var(--hairline);
+  /* The header measures itself, so the chip that gives way first is decided
+     by the room the header really has, not by a guessed viewport width. */
+  container-type: inline-size;
+  container-name: workspace-header;
+  /* The header band is opaque on purpose: it is the one strip of the
+     workspace that must not carry a grid line behind its text. */
   background: var(--canvas);
 }
 .topbar::after {
@@ -690,7 +712,7 @@ img, svg { display: block; }
   block-size: 1px;
   background: var(--accent);
 }
-.topbar-title { min-inline-size: 0; }
+.topbar-title { flex: 1 1 auto; min-inline-size: 0; }
 .topbar-kicker {
   display: flex;
   align-items: center;
@@ -731,13 +753,15 @@ img, svg { display: block; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.metric-strip { display: flex; align-items: center; margin-inline-start: auto; }
+.metric-strip { display: flex; align-items: center; flex: 0 0 auto; }
 .metric-chip {
   display: inline-flex;
   align-items: baseline;
+  flex: 0 0 auto;
   gap: var(--space-2);
   padding: 0 var(--space-4);
   border-inline-start: 1px solid var(--hairline-soft);
+  white-space: nowrap;
 }
 .metric-chip:first-child { border-inline-start: 0; padding-inline-start: 0; }
 .metric-label {
@@ -746,6 +770,7 @@ img, svg { display: block; }
   font-size: var(--fs-micro);
   letter-spacing: 0.1em;
   text-transform: uppercase;
+  white-space: nowrap;
 }
 .metric-value {
   color: var(--text);
@@ -753,12 +778,14 @@ img, svg { display: block; }
   font-size: var(--fs-meta);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .metric-chip-verified .metric-value { color: var(--seal); }
-.topbar-actions { display: flex; align-items: center; gap: var(--space-3); margin-inline-start: auto; }
+.topbar-actions { display: flex; align-items: center; flex: 0 0 auto; gap: var(--space-3); }
 .mode-badge {
   display: inline-flex;
   align-items: center;
+  flex: 0 0 auto;
   gap: var(--space-2);
   padding: 5px 9px;
   border: 1px solid var(--hairline);
@@ -802,6 +829,7 @@ img, svg { display: block; }
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: 0 0 auto;
   gap: var(--space-2);
   min-block-size: 34px;
   padding: 6px 12px;
@@ -809,6 +837,7 @@ img, svg { display: block; }
   font-size: var(--fs-meta);
   font-weight: 560;
   line-height: 1.2;
+  white-space: nowrap;
   transition: transform var(--duration-fast) var(--ease-out), background var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out), box-shadow var(--duration-base) var(--ease-out), color var(--duration-fast) var(--ease-out);
 }
 .secondary-button {
@@ -826,7 +855,7 @@ img, svg { display: block; }
 }
 .primary-button:hover, .send-button:hover { background: var(--accent-strong); border-color: var(--accent-strong); }
 .secondary-button:active, .primary-button:active, .send-button:active { transform: scale(0.975); }
-.inspector-toggle { border-color: var(--hairline); background: var(--surface-1); }
+.inspector-toggle { flex: 0 0 auto; border-color: var(--hairline); background: var(--surface-1); white-space: nowrap; }
 .inspector-toggle[aria-expanded="true"] { border-color: var(--accent-line); background: var(--accent-wash); color: var(--text); }
 .inspector-toggle-icon { display: inline-flex; gap: 2px; }
 .inspector-toggle-icon span { inline-size: 5px; block-size: 10px; border: 1px solid currentColor; border-radius: 1px; opacity: 0.85; }
@@ -879,15 +908,19 @@ img, svg { display: block; }
   line-height: 1.1;
   text-wrap: balance;
 }
-.hero-marked { position: relative; display: inline-block; }
-.hero-marked::after {
-  content: "";
-  position: absolute;
-  inset-inline: 0;
-  inset-block-end: 0.06em;
-  block-size: 3px;
-  border-radius: 2px;
-  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 24%, transparent));
+/* A real text underline. The browser places it from the font metrics, so it
+   clears the descenders of every glyph in the run - an ideographic character
+   reaches much lower than a latin one - and the offset keeps a clear gap
+   under the ideographic baseline. `skip-ink: none` keeps the rule
+   continuous instead of breaking it wherever a glyph descends into it. */
+.hero-marked {
+  position: relative;
+  display: inline-block;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.26em;
+  text-decoration-skip-ink: none;
+  text-decoration-color: var(--accent);
 }
 .hero-description {
   max-inline-size: 560px;
@@ -1673,10 +1706,11 @@ img, svg { display: block; }
 
 /* ---------- 11  Responsive ---------- */
 
-@media (max-width: 1179px), (max-width: 1179.5px) {
+/* The inspector becomes a drawer at the same width the script uses
+   (INSPECTOR_DRAWER_MAX_WIDTH in app.js), so the visuals and the semantics
+   never disagree on a fractional viewport. */
+@media (max-width: 1179px) {
   .app-shell, .app-shell[data-inspector="open"] { grid-template-columns: var(--rail-width) minmax(0, 1fr); grid-template-areas: "sidebar main"; }
-  .metric-strip { display: none; }
-  .topbar-actions { margin-inline-start: auto; }
   .inspector {
     position: fixed;
     inset-block: var(--space-4);
@@ -1689,6 +1723,15 @@ img, svg { display: block; }
     box-shadow: var(--shadow-3);
     animation: inspector-in var(--duration-base) var(--ease-out) both;
   }
+}
+
+/* A docked inspector takes 380px out of the workspace. The header gives that
+   width to the title first and drops the low priority mode badge next, never
+   to a metric or a button, so nothing can be squeezed into a vertical
+   column of glyphs. The threshold is the measured header width, so it holds
+   for every viewport and every display scale. */
+@container workspace-header (max-width: 535px) {
+  .mode-badge { display: none; }
 }
 
 @media (max-width: 900px) {
@@ -1715,7 +1758,9 @@ img, svg { display: block; }
   .brand { padding: var(--space-4) var(--gutter) var(--space-3); }
   .empty-state { padding-block-start: var(--space-6); }
   .hero-grid { grid-template-columns: minmax(0, 1fr); gap: var(--space-6); }
-  .hero-reticle { min-block-size: 190px; inline-size: min(100%, 280px); margin-inline: auto; order: -1; }
+  /* The reticle follows the copy on a narrow screen: the title and the
+     suggestion come first, the instrument graphic is the second beat. */
+  .hero-reticle { min-block-size: 148px; inline-size: min(100%, 200px); margin-inline: auto; }
   .hero-title { font-size: clamp(32px, 8vw, 40px); }
   .hero-description { font-size: var(--fs-body); }
   .suggestion-grid { grid-template-columns: 1fr; }
@@ -1742,7 +1787,11 @@ img, svg { display: block; }
 @media (max-width: 620px) {
   .topbar-kicker { display: none; }
   .mode-badge, .composer-hint { display: none; }
+  /* The metrics are the last thing the header gives up, after the title has
+     shrunk and the badge is gone: they carry the state of the workspace. */
+  .metric-strip { display: none; }
   .hero-title { font-size: 30px; }
+  .hero-reticle { min-block-size: 132px; inline-size: min(100%, 168px); }
   .hero-description { margin-block-start: var(--space-3); line-height: 1.75; }
   .hero-actions { margin-block-start: var(--space-4); }
   .suggestion-grid { margin-block-start: var(--space-5); padding-block-start: var(--space-4); }
@@ -1796,10 +1845,6 @@ img, svg { display: block; }
 }
 
 @supports ((backdrop-filter: blur(10px))) {
-  .topbar {
-    background: color-mix(in srgb, var(--canvas) 86%, transparent);
-    backdrop-filter: blur(10px);
-  }
   .sidebar-footer {
     background: color-mix(in srgb, var(--surface-0) 86%, transparent);
     backdrop-filter: blur(10px);
